@@ -53,6 +53,7 @@ export class World {
     this.scene.background = new THREE.Color('#a9c9c8');
     this.scene.fog = new THREE.Fog('#a9c9c8', 5, 27);
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.08, 60);
+    this.camera.layers.enable(1); // lo que no aporta en el espejo ni en el reflejo del piso
     this.eye = v3(0, 2.3, 3.2);
     this.look = v3(0, 1.2, -2);
     this.rear = new THREE.PerspectiveCamera(46, 1.7, 0.2, 40);
@@ -95,10 +96,21 @@ export class World {
     hdr.dispose();
     pmrem.dispose();
     this.#build(cacho, player, extra);
-    this.setQuality(this.quality);
-    // Compila los materiales antes de mostrar nada para que el primer compás no se trabe.
-    this.#resize();
-    await this.renderer.compileAsync(this.scene, this.camera);
+    // Dibuja un cuadro de cada calidad antes de empezar: así los materiales ya están
+    // compilados y cambiar de calidad en medio de una canción no la traba.
+    this.warming = true;
+    const quality = this.quality;
+    for (const level of ['ultra', 'medium']) {
+      this.quality = level;
+      this.#apply(level);
+      this.frames = -1;
+      this.frame({ view: 'play', now: performance.now() / 1000, speed: 3, closeness: 0.3, combo: 0, pose: demoPose(1), next: { side: 1, until: 0.4 } });
+      await new Promise((done) => setTimeout(done, 0));
+    }
+    this.warming = false;
+    this.travel = 0;
+    this.stage = null;
+    this.setQuality(quality);
     onProgress(1);
   }
 
@@ -204,7 +216,10 @@ export class World {
     this.settings = s;
     this.ratio = Math.min(window.devicePixelRatio || 1, s.ratio);
     this.size = null;
-    this.key.castShadow = s.shadow > 0;
+    // Sin sombras se apaga su intensidad en vez de la luz: no hay que recompilar materiales.
+    this.key.castShadow = true;
+    this.key.shadow.intensity = s.shadow ? 1 : 0;
+    this.key.shadow.autoUpdate = s.shadow > 0;
     if (s.shadow && this.key.shadow.mapSize.x !== s.shadow) {
       this.key.shadow.mapSize.set(s.shadow, s.shadow);
       this.key.shadow.map?.dispose();
@@ -228,7 +243,7 @@ export class World {
       this.composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(256, 256), 0.16, 0.55, 1.7));
       this.composer.addPass(new THREE.OutputPass());
     }
-    this.onQuality(level);
+    if (!this.warming) this.onQuality(level);
   }
 
   // Baja o sube la calidad según los cuadros por segundo reales.
@@ -606,7 +621,7 @@ export class World {
   #render(state) {
     const { renderer, scene, camera } = this;
     renderer.info.reset();
-    const inset = state.view === 'play' && this.view === 'back' && this.insetBox;
+    const inset = state.view === 'play' && (this.view === 'back' || this.warming) && this.insetBox;
     if (inset && this.frames % this.settings.inset === 0) {
       this.rear.position.set(0.05, 1.95, 0.55);
       this.rear.lookAt(0.62, 1.32, 4);

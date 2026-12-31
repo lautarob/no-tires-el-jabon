@@ -112,10 +112,10 @@ export class Effects {
     // Montones de espuma: muchas burbujas pegadas
     const blobs = [];
     const ball = new THREE.IcosahedronGeometry(1, 1);
-    for (let i = 0; i < 38; i++) {
+    for (let i = 0; i < 24; i++) {
       const a = rand(0, 6.3);
       const d = Math.random() ** 0.7;
-      const r = rand(0.035, 0.1) * (1.25 - d * 0.7);
+      const r = rand(0.045, 0.115) * (1.25 - d * 0.7);
       const g = ball.clone().scale(r, r * rand(0.8, 1), r).translate(Math.cos(a) * d * 0.3, (1 - d * d) * rand(0.02, 0.15), Math.sin(a) * d * 0.42);
       blobs.push(g);
     }
@@ -152,10 +152,12 @@ export class Effects {
     this.goal.material.opacity = 0.45;
     scene.add(this.ring, this.goal);
     this.density = 1;
+    for (const o of [...this.steam, ...this.pool, this.foam]) o.layers.set(1);
   }
 
   setDensity(d) {
     this.density = d;
+    this.foam.count = Math.round(34 * d);
     this.steam.forEach((s, i) => (s.visible = i < 16 * d));
   }
 

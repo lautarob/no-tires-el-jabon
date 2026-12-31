@@ -64,7 +64,7 @@ def nearw(co):
 hipz=J['joint-pelvis'].z if J.get('joint-pelvis') else .95
 # ---------- toalla: anillos alrededor de la cadera, hechos con rayos hacia el cuerpo ----------
 top=hipz+(.10 if CACHO else .11); bot=top-(.44 if CACHO else .50)
-NA=96;NZ=22; rnd=random.Random(3)
+NA=72;NZ=15; rnd=random.Random(3)
 skirtg=gi['helper-skirt']; 
 def section(z):
     c=Vector((0,sum(v.co.y for v in bverts if abs(v.co.z-z)<.03 and abs(v.co.x)<.3)/max(1,sum(1 for v in bverts if abs(v.co.z-z)<.03 and abs(v.co.x)<.3)),z)); out=[]
@@ -86,8 +86,8 @@ for j in range(NZ+1):
         t=2*math.pi*(i%NA)/NA
         fold=(math.sin(t*9+1.3*math.sin(t*2))*.5+math.sin(t*17+2)*.25+math.sin(t*5+.7)*.4)*.013*f**1.1
         r=rows[j][i%NA]+.011+.018*f+fold
-        seam=((i%NA)-30)/NA  # borde superpuesto
-        if 0<=seam<.03: r+=.010*(1-seam/.03)
+        seam=((i%NA)-22)/NA  # borde superpuesto
+        if 0<=seam<.05: r+=.010*(1-seam/.05)
         z=cs[j].z+ (.012*math.sin(t*2+.6)*f)
         V.append(Vector((math.sin(t)*r,cs[j].y-math.cos(t)*r,z)));UVv.append((i/NA*1.25*2,(top-z)*2))
 F=[(j*(NA+1)+i,j*(NA+1)+i+1,(j+1)*(NA+1)+i+1,(j+1)*(NA+1)+i) for j in range(NZ) for i in range(NA)]
@@ -148,7 +148,6 @@ def band(name,test,off,material):
     vs=[allv[i].co+allv[i].normal*off for i in ids]
     o=mk(name,vs,[tuple(mp[i] for i in p.vertices) for p in fs],material,lambda i:(vs[i].x*3+vs[i].y*3,vs[i].z*3),lambda i:weights(allv[ids[i]]))
     m=o.modifiers.new('S','SOLIDIFY');m.thickness=off+.001;m.offset=-1
-    m=o.modifiers.new('D','SUBSURF');m.levels=m.render_levels=1
 ztop=max(v.co.z for v in bverts)
 HB=bpy.data.objects
 if CACHO:
@@ -173,17 +172,17 @@ if CACHO:
     sub=max(prof[:16],key=lambda p:p[1]); lip=min((p for p in prof if p[0]<sub[0]-.004),key=lambda p:p[1]); print('NARIZ',nose,'SUB',sub,'LABIO',lip)
     zc=(lip[0]+sub[0])/2+.001; rnd=random.Random(7); V5=[];F5=[]
     for s in(-1,1):
-        for h in range(760):
+        for h in range(420):
             u=rnd.random()**.9; x0=.003+u*.026; z0=zc+rnd.uniform(-.007,.006)*(1-u*.25)-u*.003
             b=surf(s*x0,z0); 
             if b is None: continue
-            L=.030+.018*u+rnd.uniform(-.004,.004); steps=6; p=Vector((s*x0,b.y+.001,z0)); prev=None
+            L=.030+.018*u+rnd.uniform(-.004,.004); steps=5; p=Vector((s*x0,b.y+.001,z0)); prev=None
             lift=rnd.uniform(.002,.010)
             for k in range(steps+1):
                 f=k/steps; X=x0+L*f*(.97); curl=max(0,X-.040)
                 Z=z0-.010*math.sin(min(1,X/.05)*math.pi)*f+curl*curl*26+ (zc-z0)*f*.55
                 sf=surf(s*min(X,.05),z0-.004*f); Y=(sf.y if sf else b.y)-lift*math.sin(math.pi*min(1,f*.8+.12))-.001-curl*.08
-                q=Vector((s*X,Y,Z)); w=.0011*(1-f*.75); n=Vector((0,0,1))
+                q=Vector((s*X,Y,Z)); w=.0016*(1-f*.75); n=Vector((0,0,1))
                 i=len(V5);V5+=[q+n*w,q-n*w]
                 if k: F5.append((i-2,i-1,i+1,i))
     mk('moustache',V5,F5,'hair',lambda i:(i/len(V5),0),lambda i:[('Head',1.0)])
