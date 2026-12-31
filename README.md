@@ -20,7 +20,7 @@ En Opciones se elige dificultad (120, 170 o 230 metros), modo Práctica, música
 
 - **Música original**, generada con Web Audio en `js/music.js`: un ostinato grave de dos notas que aprieta cuando Cacho se acerca y un himno de diva house con piano, cuerdas, palmas y voces sintetizadas. Suenan mezclados, o se elige uno solo.
 - **Efectos** de [Freesound](https://freesound.org), todos CC0. El detalle de cada archivo, con autor y enlace, está en [`assets/sfx/CREDITOS.md`](assets/sfx/CREDITOS.md). Autores: SpliceSound, CorneRoose, profquad, ken788, Mega-X-stream, AardsReal, mattfinarelli, jodybruchon, mrickey13, nebulasnails, DARTEKZ_GAMEZ, bodallasfan888, Mickael_Leroi, majorasflask, Nox_Sound, AVstudent, vestibule-door, erikwitha_k y Robo9418. El eco del vestuario y el latigazo de la toalla se sintetizan.
-- **Voz de Cacho**: la voz en español que tenga el dispositivo, más grave. Si no hay ninguna, queda la burbuja.
+- **Voz de Cacho**: frases y risas grabadas en `assets/voz/`, generadas con [Chatterbox Multilingual](https://github.com/resemble-ai/chatterbox) (MIT). El acento rioplatense sale de una referencia del corpus [Crowdsourced high-quality Argentinian Spanish](https://www.openslr.org/61), de Google (CC BY-SA 4.0), con el tono bajado para que no sea la voz de nadie. Es una voz sintética. Las risas son grabaciones CC0 de Freesound, casi todas pasadas a esa voz; el detalle está en [`assets/voz/CREDITOS.md`](assets/voz/CREDITOS.md).
 
 ## Arte 3D
 
@@ -49,6 +49,7 @@ npm run bump   # antes de publicar, si cambió el JS o el CSS
 
 - `js/engine.js` tiene las reglas, sin dibujo ni sonido. `js/world.js` y `js/world/` son el mundo 3D. `js/audio.js` maneja efectos, eco y voz.
 - `scripts/three-entry.js` lista lo que se usa de Three.js y el comando para regenerar `vendor/`.
+- `scripts/voces/` genera las voces. Si cambia una frase de Cacho, hay que volver a generarla: el test avisa cuál falta.
 - `scripts/modelos/` son los scripts de Blender 5.3 con MPFB 2.0.18 que arman los personajes. Esperan los originales en `/tmp/jabon`.
 
 Cada push a `main` se publica en GitHub Pages.
@@ -57,6 +58,5 @@ Cada push a `main` se publica en GitHub Pages.
 
 - Los personajes se ven realistas para un navegador, pero no son fotorrealistas: la piel no simula la luz que la atraviesa, el pelo es una malla y la toalla sigue a las piernas sin física de tela.
 - Calidad Ultra pide un celular de gama alta.
-- La voz depende del dispositivo: puede sonar robótica o ser de mujer.
 - Si la carga tarda o el celular corta los gráficos, el juego ofrece reintentar o entrar con gráficos livianos.
 - Safari de iPhone no permite vibración desde la web.

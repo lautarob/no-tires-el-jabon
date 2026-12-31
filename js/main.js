@@ -1,6 +1,6 @@
 import { Engine, LEVELS, LIVES, START_GAP, grade } from './engine.js';
 import { Commentator, tierAt } from './phrases.js';
-import { preloadSounds, Sound, speech } from './audio.js';
+import { preloadSounds, preloadVoices, Sound } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const choice = (name) => document.querySelector(`input[name=${name}]:checked`).value;
@@ -57,7 +57,8 @@ function wakeSound() {
   if (!world) return;
   if (!sound) {
     sound = new Sound(musicMode());
-    speech.unlock();
+    sound.voiceOn = choice('voice') === 'on';
+    preloadVoices();
   }
   sound.touch();
 }
@@ -97,10 +98,10 @@ setting('voice', (v) => setVoice(v));
 setting('skin', (v) => world?.setSkin(Number(v)));
 setting('quality', (v) => applyQuality(v));
 function setVoice(value) {
-  speech.on = value === 'on';
-  if (!speech.on) speech.stop();
+  if (!sound) return;
+  sound.voiceOn = value === 'on';
+  if (!sound.voiceOn) sound.hush();
 }
-setVoice(choice('voice'));
 radio('quality-pause', choice('quality')).checked = true;
 for (const input of document.querySelectorAll('input[name=quality-pause]')) {
   input.addEventListener('change', () => {
@@ -128,7 +129,7 @@ function start() {
   const practice = choice('mode') === 'practice';
   const level = choice('difficulty');
   const game = new Engine(level, { practice, seed: Math.floor(Math.random() * 2 ** 31), onEvent: onGameEvent });
-  round = { game, level, practice, comments: new Commentator(), time: 0, paused: false, act: 'flex', nextTaunt: 8, flop: 0, drip: 1 };
+  round = { game, level, practice, comments: new Commentator(), time: 0, paused: false, act: 'flex', nextTaunt: 8, nextLaugh: 13, flop: 0, drip: 1 };
   if (location.hostname === '127.0.0.1') globalThis.game = game; // para probar en la compu
   hud.reset();
   syncMusic();
@@ -203,7 +204,7 @@ function sounds(e, game) {
 
 // Lo que suena todo el tiempo: duchas, goteo, y Cacho según lo cerca que esté.
 function ambience(dt) {
-  if (!sound?.alive) return;
+  if (!sound?.alive) return sound?.revive();
   const game = round?.game;
   const live = game && !round.paused && screen === 'play';
   const facing = live && (game.mode === 'look' || game.mode === 'hug');
@@ -236,6 +237,23 @@ function heckle() {
   if (Math.random() < 0.45) sound?.crack(0.5, 0.15 + game.closeness * 0.45);
 }
 
+// De frente se lo oye pleno; atrás, más lejano, apagado y con más eco.
+function shout(text) {
+  const { game } = round;
+  const near = game.closeness;
+  if (['look', 'hug'].includes(game.mode)) sound?.say(text, { volume: 1.25, echo: 0.3 });
+  else sound?.say(text, { volume: 0.6 + near * 0.5, echo: 0.9 - near * 0.5, low: 3200 + near * 9000 });
+}
+
+// Risa de villano entre frase y frase: cada 15 segundos de lejos, cada 6 si lo tenés encima.
+function cackle() {
+  const { game, comments, time } = round;
+  if (game.mode !== 'carry' || time < round.nextLaugh || sound?.talking || comments.quietFor(time) < 3) return;
+  round.nextLaugh = time + 15 - game.closeness * 9 + Math.random() * 4;
+  round.nextTaunt = Math.max(round.nextTaunt, time + 4);
+  caption(comments.laugh(time), true);
+}
+
 function caption({ text, speaker }, aloud = false) {
   const box = $('caption');
   $('caption-text').textContent = text;
@@ -245,7 +263,7 @@ function caption({ text, speaker }, aloud = false) {
   void box.offsetWidth; // reinicia la animación
   box.hidden = false;
   round.captionUntil = round.time + CAPTION_SECONDS;
-  if (speaker === 'cacho' && aloud) speech.say(text, ['look', 'hug'].includes(round.game.mode) ? 1 : 0.35 + round.game.closeness * 0.5);
+  if (speaker === 'cacho' && aloud) shout(text);
 }
 
 // El HUD es DOM: solo se toca lo que cambió.
@@ -304,7 +322,7 @@ const hud = {
 
 function stopRound() {
   round = null;
-  speech.stop();
+  sound?.hush();
   sound?.resume();
   syncMusic();
   wakeLock?.release().catch(() => {});
@@ -408,7 +426,7 @@ function finish(reason) {
   $('share').onclick = () => share(`Hice ${number(score)} puntos y ${Math.floor(metres)} metros en No tires el jabón. A ver si me ganás.`);
   stopRound();
   show('over');
-  if (phrase.speaker) speech.say(phrase.text);
+  if (phrase.speaker) sound?.say(phrase.text, { volume: 1.2 });
 }
 
 async function share(text) {
@@ -438,6 +456,7 @@ function frame(now) {
       round.time += dt;
       game.update(dt); // puede terminar la partida
       if (round) heckle();
+      if (round) cackle();
       if (round) hud.update();
     }
     ambience(dt);

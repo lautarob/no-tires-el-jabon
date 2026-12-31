@@ -5,6 +5,18 @@ export const CACHO = ['start', ...TAUNTS, 'hug', 'caught'];
 /** Qué tan cargoso está según los metros que le faltan para alcanzarte. */
 export const tierAt = (gap) => (gap > 7 ? 'far' : gap > 4.4 ? 'mid' : gap > 2 ? 'close' : 'top');
 
+/** Archivo de voz de una frase: sin tildes ni signos, con guiones. */
+export const voiceFile = (text) =>
+  text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+// Risas de villano para el medio de la persecución.
+export const LAUGHS = ['¡Mua ja ja ja!', '¡Jo jo jo jo!', 'Je, je, je, je...', '¡Ja, ja, ja, ja, ja!', '¡Juaaa ja ja ja!', 'Jeee, je, je... ¡ja ja!'];
+
 export const PHRASES = {
   start: [
     'Buenas. Vengo por el jabón',
@@ -186,7 +198,7 @@ const REACTIONS = {
 /** Decide cuándo hablar: lo importante enseguida, lo demás cada tanto, para que se llegue a leer. */
 export class Commentator {
   constructor(random = Math.random) {
-    this.bag = new PhraseBag(PHRASES, random);
+    this.bag = new PhraseBag({ ...PHRASES, laugh: LAUGHS }, random);
     this.spokeAt = -Infinity;
   }
 
@@ -199,6 +211,11 @@ export class Commentator {
   taunt(gap, time) {
     this.spokeAt = time;
     return this.say(tierAt(gap));
+  }
+
+  laugh(time) {
+    this.spokeAt = time;
+    return { text: this.bag.next('laugh'), speaker: 'cacho' };
   }
 
   /** ¿Pasó un rato sin que hable nadie? */

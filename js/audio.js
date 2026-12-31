@@ -1,6 +1,7 @@
 // Efectos, eco de vestuario y voz. El juego nunca espera al audio: si el celular no lo
 // deja arrancar, la partida sigue y se reintenta en el próximo toque.
 import { Music } from './music.js';
+import { CACHO, LAUGHS, PHRASES, voiceFile } from './phrases.js';
 
 const FILES = {
   step: 4, flop: 4, drip: 3, slip: 2, squish: 3, thud: 2,
@@ -9,6 +10,21 @@ const FILES = {
 const raw = {}; // mp3 bajados, sin decodificar
 const buffers = {};
 const LOOPS = ['shower', 'breath', 'scrub', 'slide'];
+
+// Voz de Cacho: queda comprimida en memoria y se decodifica recién al decirla.
+const voices = {};
+const loadVoice = (text) =>
+  (voices[text] ??= fetch(`assets/voz/${voiceFile(text)}.mp3`)
+    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status))))
+    .catch(() => {
+      delete voices[text]; // se vuelve a pedir en la próxima
+      return null;
+    }));
+
+/** Después del primer toque: baja todo, empezando por lo que se dice al arrancar. */
+export function preloadVoices() {
+  for (const text of [...CACHO.flatMap((kind) => PHRASES[kind]), ...LAUGHS]) loadVoice(text);
+}
 
 /** Baja los sonidos sin bloquear el inicio. */
 export function preloadSounds() {
@@ -43,6 +59,7 @@ function seamless(ctx, buffer) {
 export class Sound {
   constructor(mode) {
     this.mode = mode;
+    this.voiceOn = true;
     this.loops = {};
     this.#open();
   }
@@ -55,6 +72,8 @@ export class Sound {
     const ctx = new Context({ latencyHint: 'interactive' });
     this.ctx = ctx;
     ctx.resume().catch(() => {});
+    ctx.onstatechange = () => this.revive(); // una llamada o Siri cortan el audio: se retoma solo
+    this.voice = null;
     this.master = ctx.createGain();
     // Limitador: música y efectos juntos no saturan el parlante.
     const limit = ctx.createDynamicsCompressor();
@@ -78,7 +97,10 @@ export class Sound {
     wet.gain.value = 0.34;
     this.room.connect(wet).connect(this.master);
     this.mode = this.music?.mode ?? this.mode; // si se rehace, sigue el mismo tema
-    this.music = new Music(ctx, this.master, this.mode);
+    // La música pasa por acá para bajar mientras Cacho habla.
+    this.duck = ctx.createGain();
+    this.duck.connect(this.master);
+    this.music = new Music(ctx, this.duck, this.mode);
     this.music.volume.gain.value = 0.62; // que se oigan los pasos y a Cacho
     this.loops = {};
     this.checked = { clock: 0, at: performance.now() };
@@ -103,6 +125,12 @@ export class Sound {
 
   get alive() {
     return this.ctx?.state === 'running';
+  }
+
+  /** Si algo de afuera frenó el audio, pide seguir. Es inofensivo si ya suena. */
+  revive() {
+    const { ctx } = this;
+    if (ctx && !this.paused && !document.hidden && ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {});
   }
 
   /** En cada toque: reanuda el audio, o lo rehace si el reloj del iPhone quedó congelado. */
@@ -184,6 +212,53 @@ export class Sound {
     s.start(t, Math.random() * 0.5, length);
   }
 
+  /** Dice una frase de Cacho por el mismo grafo que el resto. Baja la música y después la vuelve a subir. */
+  async say(text, { volume = 1, echo = 0.35, low = 0, pan = 0 } = {}) {
+    this.hush();
+    const { ctx } = this;
+    if (!this.voiceOn || !ctx) return;
+    const turn = (this.turn = {});
+    const asked = performance.now();
+    const data = await loadVoice(text);
+    if (!data) return;
+    if (!this.alive) await Promise.race([ctx.resume().catch(() => {}), new Promise((done) => setTimeout(done, 800))]);
+    let buffer;
+    try {
+      buffer = await decode(ctx, data.slice(0));
+    } catch {
+      return; // queda la burbuja
+    }
+    if (this.turn !== turn || this.ctx !== ctx || this.paused || !this.alive || performance.now() - asked > 1800) return; // ya pasó el momento
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const { gain } = this.#route(source, { volume, pan, echo, low });
+    const t = ctx.currentTime;
+    const end = t + buffer.duration;
+    this.voice = { source, gain, end };
+    // Todo queda agendado en el reloj del audio: la música vuelve aunque la página se trabe.
+    this.duck.gain.setTargetAtTime(0.24, t, 0.05);
+    this.duck.gain.setTargetAtTime(1, end - 0.05, 0.25);
+    source.start(t + 0.03);
+  }
+
+  get talking() {
+    return Boolean(this.voice && this.ctx && this.ctx.currentTime < this.voice.end);
+  }
+
+  /** Corta lo que esté diciendo. */
+  hush() {
+    this.turn = null;
+    const { ctx, voice } = this;
+    if (!ctx || !voice) return;
+    this.voice = null;
+    const t = ctx.currentTime;
+    if (t >= voice.end) return;
+    voice.gain.gain.setTargetAtTime(0, t, 0.02);
+    voice.source.stop(t + 0.1);
+    this.duck.gain.cancelScheduledValues(t);
+    this.duck.gain.setTargetAtTime(1, t, 0.15);
+  }
+
   /** Chasquido de toalla: zumbido que sube y un golpe seco con eco. */
   crack(delay, volume) {
     if (!this.alive) return;
@@ -236,8 +311,8 @@ export class Sound {
 
   pause() {
     this.paused = true;
+    this.hush();
     this.ctx?.suspend().catch(() => {});
-    speech.stop();
   }
 
   resume() {
@@ -247,7 +322,6 @@ export class Sound {
   }
 
   close() {
-    speech.stop();
     const { ctx } = this;
     if (!ctx) return;
     this.master.gain.setTargetAtTime(0, ctx.currentTime, 0.15);
@@ -255,37 +329,3 @@ export class Sound {
     this.ctx = null;
   }
 }
-
-// ---------- Voz de Cacho ----------
-// Usa la voz en castellano que tenga el celular, más grave. Si no hay ninguna, queda la burbuja.
-export const speech = {
-  on: true,
-  pick() {
-    const voices = window.speechSynthesis?.getVoices().filter((v) => /^es/i.test(v.lang)) ?? [];
-    const score = (v) => (/AR/i.test(v.lang) ? 4 : /419|MX|US|CL|CO|UY/i.test(v.lang) ? 2 : 0) + (/diego|juan|jorge|carlos|enrique|tom[aá]s|pablo|male|hombre/i.test(v.name) ? 5 : 0);
-    return voices.sort((a, b) => score(b) - score(a))[0];
-  },
-  /** Desde un toque: iPhone solo deja hablar si la primera vez vino de uno. */
-  unlock() {
-    if (!this.on || !window.speechSynthesis) return;
-    const silent = new SpeechSynthesisUtterance(' ');
-    silent.volume = 0;
-    speechSynthesis.speak(silent);
-  },
-  say(text, volume = 1) {
-    if (!this.on || !window.speechSynthesis) return;
-    const voice = this.pick();
-    if (!voice) return;
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.voice = voice;
-    u.lang = voice.lang;
-    u.volume = volume;
-    u.pitch = 0.35;
-    u.rate = 1.12;
-    speechSynthesis.speak(u);
-  },
-  stop() {
-    window.speechSynthesis?.cancel();
-  },
-};

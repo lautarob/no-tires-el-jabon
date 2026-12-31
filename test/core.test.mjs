@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { EDGE, Engine, grade, LEVELS, LIVES, START_GAP } from '../js/engine.js';
-import { CACHO, Commentator, PHRASES, PhraseBag, TAUNTS, tierAt } from '../js/phrases.js';
+import { CACHO, Commentator, LAUGHS, PHRASES, PhraseBag, TAUNTS, tierAt, voiceFile } from '../js/phrases.js';
 
 // ---------- motor ----------
 const DT = 1 / 60;
@@ -277,4 +277,28 @@ test('cada efecto tiene su mp3 y su crédito CC0', () => {
   assert.deepEqual(files.sort(), expected.sort());
   const credits = readFileSync('assets/sfx/CREDITOS.md', 'utf8');
   for (const f of files) assert.match(credits, new RegExp(`\\| ${f.replace('.', '\\.')} \\|.*freesound\\.org.*CC0`), f);
+});
+
+test('cada frase y cada risa de Cacho tiene su voz grabada, y no sobra ninguna', () => {
+  const expected = [...CACHO.flatMap((kind) => PHRASES[kind]), ...LAUGHS].map((text) => `${voiceFile(text)}.mp3`);
+  assert.deepEqual(readdirSync('assets/voz').filter((f) => f.endsWith('.mp3')).sort(), expected.sort());
+});
+
+test('no se usa la voz del sistema: en iPhone corta el audio del juego', () => {
+  for (const f of readdirSync('js', { recursive: true }).filter((f) => f.endsWith('.js'))) {
+    assert.doesNotMatch(readFileSync(`js/${f}`, 'utf8'), /speechSynthesis/, f);
+  }
+});
+
+test('las risas no se repiten seguidas y cuentan como que habló', () => {
+  const c = new Commentator();
+  let last = null;
+  for (let i = 0; i < 40; i++) {
+    const { text, speaker } = c.laugh(i);
+    assert.notEqual(text, last);
+    assert.equal(speaker, 'cacho');
+    last = text;
+  }
+  assert.ok(LAUGHS.length >= 5);
+  assert.equal(c.quietFor(40), 1);
 });
