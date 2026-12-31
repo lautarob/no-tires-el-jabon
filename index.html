@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b4a57">
+  <meta name="description" content="Juego de ritmo para el celular: atajá el jabón al compás antes de que Cacho Bíceps te alcance.">
+  <meta property="og:title" content="No tires el jabón">
+  <meta property="og:description" content="Atajá el jabón al ritmo. Cacho Bíceps lo quiere.">
+  <title>No tires el jabón</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css?v=2a3fc64b">
+  <script type="importmap">{"imports":{"three":"./vendor/three.bundle.min.js","./js/audio.js":"./js/audio.js?v=2a3fc64b","./js/beat.js":"./js/beat.js?v=2a3fc64b","./js/chart.js":"./js/chart.js?v=2a3fc64b","./js/engine.js":"./js/engine.js?v=2a3fc64b","./js/main.js":"./js/main.js?v=2a3fc64b","./js/phrases.js":"./js/phrases.js?v=2a3fc64b","./js/search.js":"./js/search.js?v=2a3fc64b","./js/world.js":"./js/world.js?v=2a3fc64b","./js/world/actors.js":"./js/world/actors.js?v=2a3fc64b","./js/world/corridor.js":"./js/world/corridor.js?v=2a3fc64b","./js/world/floor.js":"./js/world/floor.js?v=2a3fc64b","./js/world/fx.js":"./js/world/fx.js?v=2a3fc64b"}}</script>
+  <script type="module" src="js/main.js?v=2a3fc64b"></script>
+</head>
+<body>
+  <canvas id="stage" aria-hidden="true"></canvas>
+
+  <main>
+    <section id="boot" class="screen modal">
+      <div class="card"><h2>No tires el jabón</h2>
+        <progress id="boot-bar" max="1" value="0" aria-label="Cargando"></progress>
+        <p id="boot-text" role="status">Llenando el vestuario de vapor...</p>
+        <button class="btn primary" id="boot-retry" hidden>Reintentar</button>
+      </div>
+    </section>
+
+    <section id="home" class="screen" hidden>
+      <div class="home-box">
+        <header class="brand">
+          <h1><span>No tires</span> <span>el jabón</span></h1>
+          <p>Atajalo al ritmo. Cacho lo quiere.</p>
+        </header>
+        <div class="stack">
+          <button class="btn primary" data-go="search">Elegir canción</button>
+          <button class="btn" id="demo">Jugar ya con el tema del juego</button>
+          <label class="btn" for="file">Usar un mp3 mío</label>
+          <input type="file" id="file" accept="audio/*,.mp3,.m4a,.wav" class="sr">
+          <button class="btn" data-go="external">Música de otra app</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="search" class="screen panel" hidden>
+      <header class="bar"><button class="back" data-go="home" aria-label="Volver">←</button><h2>Elegí una canción</h2></header>
+      <form id="search-form" role="search">
+        <input type="search" id="query" placeholder="Tema, artista o género" aria-label="Tema, artista o género" autocomplete="off" enterkeyhint="search">
+        <button class="btn primary">Buscar</button>
+      </form>
+      <p id="search-status" class="note" role="status"></p>
+      <ul id="results"></ul>
+      <p class="note legal">Música de <a href="https://audius.co" target="_blank" rel="noopener">Audius</a>, bajo su <a href="http://audius.org/open-music-license.pdf" target="_blank" rel="noopener">Open Music License</a>. Al usar el buscador aceptás sus <a href="https://audius.co/legal/api-terms" target="_blank" rel="noopener">términos</a> y su <a href="https://audius.co/legal/privacy-policy" target="_blank" rel="noopener">política de privacidad</a>.</p>
+    </section>
+
+    <section id="external" class="screen panel" hidden>
+      <header class="bar"><button class="back" data-go="home" aria-label="Volver">←</button><h2>Música de otra app</h2></header>
+      <ol class="steps">
+        <li>Poné un tema en Spotify, YouTube o el parlante que quieras.</li>
+        <li>Volvé acá sin pausarlo.</li>
+        <li>Tocá la pantalla siguiendo el pulso y el juego arma el ritmo.</li>
+      </ol>
+      <p class="note">No hace falta iniciar sesión. El juego no suena, así no corta tu música.</p>
+      <button class="btn primary" id="external-start">Ya está sonando</button>
+    </section>
+
+    <section id="ready" class="screen panel" hidden>
+      <header class="bar"><button class="back" id="ready-back" aria-label="Volver">←</button><h2>Antes de la ducha</h2></header>
+      <div class="song"><img id="song-cover" alt=""><div><strong id="song-title"></strong><span id="song-artist"></span><span id="song-bpm"></span><a id="song-credit" target="_blank" rel="noopener" hidden></a></div></div>
+      <div class="group" id="difficulty" role="radiogroup" aria-labelledby="difficulty-label"><h3 id="difficulty-label">Dificultad</h3>
+        <div class="options">
+        <label><input type="radio" name="difficulty" value="facil"><span>Fácil</span></label>
+        <label><input type="radio" name="difficulty" value="normal" checked><span>Normal</span></label>
+        <label><input type="radio" name="difficulty" value="dificil"><span>Difícil</span></label>
+        </div>
+      </div>
+      <div class="pair">
+      <div class="group" id="length" role="radiogroup" aria-labelledby="length-label"><h3 id="length-label">Duración</h3>
+        <div class="options">
+        <label><input type="radio" name="length" value="short"><span>Corta</span></label>
+        <label><input type="radio" name="length" value="long" checked><span>Completa</span></label>
+        </div>
+      </div>
+      <div class="group" id="mode" role="radiogroup" aria-labelledby="mode-label"><h3 id="mode-label">Modo</h3>
+        <div class="options">
+        <label><input type="radio" name="mode" value="play" checked><span>Jugar</span></label>
+        <label><input type="radio" name="mode" value="practice"><span>Práctica</span></label>
+        </div>
+      </div>
+      </div>
+      <p class="note" id="mode-note"></p>
+      <div class="group" id="skin" role="radiogroup" aria-labelledby="skin-label"><h3 id="skin-label">Tu tono de piel</h3>
+        <div class="options swatches">
+        <label><input type="radio" name="skin" value="0" aria-label="Tono 1"><span style="--skin:#f6d7c3"></span></label>
+        <label><input type="radio" name="skin" value="1" aria-label="Tono 2" checked><span style="--skin:#e8b894"></span></label>
+        <label><input type="radio" name="skin" value="2" aria-label="Tono 3"><span style="--skin:#cf9468"></span></label>
+        <label><input type="radio" name="skin" value="3" aria-label="Tono 4"><span style="--skin:#a86b42"></span></label>
+        <label><input type="radio" name="skin" value="4" aria-label="Tono 5"><span style="--skin:#7a4a2b"></span></label>
+        <label><input type="radio" name="skin" value="5" aria-label="Tono 6"><span style="--skin:#4a2c1c"></span></label>
+        </div>
+      </div>
+      <div class="group" id="camera" role="radiogroup" aria-labelledby="camera-label"><h3 id="camera-label">Cámara</h3>
+        <div class="options">
+        <label><input type="radio" name="camera" value="back" checked><span>Desde atrás</span></label>
+        <label><input type="radio" name="camera" value="front"><span>De frente</span></label>
+        </div>
+      </div>
+      <div class="group" id="quality" role="radiogroup" aria-labelledby="quality-label"><h3 id="quality-label">Gráficos</h3>
+        <div class="options">
+        <label><input type="radio" name="quality" value="auto" checked><span>Auto</span></label>
+        <label><input type="radio" name="quality" value="low"><span>Baja</span></label>
+        <label><input type="radio" name="quality" value="medium"><span>Media</span></label>
+        <label><input type="radio" name="quality" value="ultra"><span>Ultra</span></label>
+        </div>
+      </div>
+      <p class="note quality-note"></p>
+      <label class="range" id="sync-row">Ajuste de sonido: <output id="sync-value">0 ms</output>
+        <input type="range" id="sync" min="-300" max="300" step="10" value="0">
+      </label>
+      <button class="btn primary" id="start">¡A la ducha!</button>
+    </section>
+
+    <section id="calibrate" class="screen tapzone" hidden>
+      <button class="back" id="calibrate-back" aria-label="Volver">←</button>
+      <h2>Tocá la pantalla al ritmo</h2>
+      <p id="calibrate-note"></p>
+      <div id="tap-count" aria-live="polite"></div>
+    </section>
+
+    <section id="play" class="screen" hidden>
+      <div id="hud">
+        <div class="hud-top">
+          <div class="glass stats-box"><strong id="hud-score">0</strong><span><span id="hud-combo">x1</span> · <span id="hud-metres">0 m</span></span></div>
+          <div class="glass lives" id="hud-lives" role="img" aria-label="Jabones"><svg viewBox="0 0 30 20" aria-hidden="true"><rect x="2" y="3" width="26" height="14" rx="7"/><path d="M8 8q6-3 13 0"/></svg><svg viewBox="0 0 30 20" aria-hidden="true"><rect x="2" y="3" width="26" height="14" rx="7"/><path d="M8 8q6-3 13 0"/></svg><svg viewBox="0 0 30 20" aria-hidden="true"><rect x="2" y="3" width="26" height="14" rx="7"/><path d="M8 8q6-3 13 0"/></svg></div>
+          <button id="pause" class="glass" aria-label="Pausar">II</button>
+        </div>
+        <div class="glass chase" id="hud-chase" role="meter" aria-label="Cercanía de Cacho" aria-valuemin="0" aria-valuemax="100">
+          <div class="track"><i id="chase-fill"></i>
+            <svg id="chase-face" viewBox="0 0 32 24" aria-hidden="true"><circle cx="16" cy="12" r="11" fill="#f2b98f"/><circle cx="12" cy="9" r="1.6"/><circle cx="20" cy="9" r="1.6"/><path d="M16 13c-3-3-7-1-10 3 4 2 7 1 10-1 3 2 6 3 10 1-3-4-7-6-10-3z" fill="#3a2416"/></svg>
+          </div>
+          <span class="you">VOS</span>
+        </div>
+        <div class="progress"><i id="hud-progress"></i></div>
+        <div id="mirror" aria-hidden="true"></div>
+        <div id="caption" class="bubble" hidden><b id="caption-who">Cacho</b><span id="caption-text" role="status"></span></div>
+        <p id="floor-hint" role="alert" hidden></p>
+        <p id="count" aria-hidden="true"></p>
+      </div>
+      <div class="zone" id="zone-left" aria-hidden="true"></div>
+      <div class="zone right" id="zone-right" aria-hidden="true"></div>
+      <p id="coach"></p>
+    </section>
+
+    <section id="paused" class="screen modal" hidden>
+      <div class="card"><h2>Pausa</h2>
+        <button class="btn primary" id="resume">Seguir</button>
+        <button class="btn" id="restart">Empezar de nuevo</button>
+        <button class="btn" id="quit">Salir</button>
+      <div class="group" id="quality-pause" role="radiogroup" aria-labelledby="quality-pause-label"><h3 id="quality-pause-label">Gráficos</h3>
+        <div class="options">
+        <label><input type="radio" name="quality-pause" value="auto" checked><span>Auto</span></label>
+        <label><input type="radio" name="quality-pause" value="low"><span>Baja</span></label>
+        <label><input type="radio" name="quality-pause" value="medium"><span>Media</span></label>
+        <label><input type="radio" name="quality-pause" value="ultra"><span>Ultra</span></label>
+        </div>
+      </div>
+        <p class="note quality-note"></p>
+      </div>
+    </section>
+
+    <section id="over" class="screen modal" hidden>
+      <div class="card">
+        <h2 id="over-title"></h2>
+        <p id="over-phrase" class="bubble"></p>
+        <div class="result"><div id="grade"></div><div><p id="final-score"></p><p id="final-run"></p><p id="best"></p></div></div>
+        <dl id="stats"></dl>
+        <button class="btn primary" id="again">Otra vez</button>
+        <div class="row">
+          <button class="btn" id="share">Desafiar</button>
+          <button class="btn" data-go="home">Cambiar canción</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="loading" class="screen modal" hidden>
+      <div class="card"><div class="spinner"></div><p id="loading-text" role="status"></p><button class="btn" id="cancel">Cancelar</button></div>
+    </section>
+    <div id="toast" role="alert" hidden></div>
+  </main>
+  <noscript>Este juego necesita JavaScript.</noscript>
+</body>
+</html>
