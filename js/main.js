@@ -428,7 +428,7 @@ const hud = {
     this.set('progress', Math.round(Math.min(1, Math.max(0, (time - start) / length)) * 500), (v) => ($('hud-progress').style.transform = `scaleX(${v / 500})`));
     this.set('floor', game.floor?.side ?? 0, (side) => {
       $('floor-hint').hidden = !side;
-      $('floor-hint').textContent = side ? `¡Juntalo! Tocá a la ${side < 0 ? '← izquierda' : 'derecha →'}` : '';
+      $('floor-hint').textContent = side ? `¡Juntalo! Tocá a la ${side < 0 ? 'izquierda ←' : 'derecha →'}` : '';
       $('zone-left').classList.toggle('target', side < 0);
       $('zone-right').classList.toggle('target', side > 0);
       if (side) $('coach').classList.add('gone');
