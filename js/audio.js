@@ -64,7 +64,14 @@ export class BufferSource {
 
   async play() {
     const audio = unlockAudio();
-    if (audio.state !== 'running') await audio.resume();
+    // En iPhone resume() a veces no contesta nunca: se espera un poco y se sigue igual.
+    if (audio.state !== 'running') await Promise.race([audio.resume(), new Promise((done) => setTimeout(done, 800))]).catch(() => {});
+    this.wall = null;
+    this.seen = null;
+    this.#start(audio);
+  }
+
+  #start(audio) {
     this.gain = audio.createGain();
     this.gain.connect(audio.destination);
     this.node = audio.createBufferSource();
@@ -81,8 +88,16 @@ export class BufferSource {
 
   time() {
     if (!this.playing) return this.position;
-    const raw = ctx.currentTime - this.origin - (ctx.outputLatency || ctx.baseLatency || 0);
     const now = performance.now() / 1000;
+    if (this.wall) return this.wall.value + now - this.wall.now;
+    // El reloj de audio del iPhone puede quedar congelado aunque diga "running".
+    // La partida no puede depender de eso: si no avanza, sigue con el reloj de la página.
+    if (this.seen?.clock !== ctx.currentTime) this.seen = { clock: ctx.currentTime, now };
+    else if (now - this.seen.now > 0.4) {
+      this.wall = { now: this.seen.now, value: this.smooth?.value ?? this.position };
+      return this.time();
+    }
+    const raw = ctx.currentTime - this.origin - (ctx.outputLatency || ctx.baseLatency || 0);
     // currentTime avanza a saltos; se interpola con el reloj de la página.
     if (!this.smooth) this.smooth = { now, value: raw };
     const guess = this.smooth.value + (now - this.smooth.now);
@@ -91,9 +106,27 @@ export class BufferSource {
     return this.smooth.value;
   }
 
+  /** Con el audio trabado, un toque alcanza para abrir uno nuevo y retomar la música donde va. */
+  async revive() {
+    if (!this.wall || !this.playing || this.reviving) return;
+    this.reviving = true;
+    const stuck = ctx;
+    ctx = null;
+    const audio = unlockAudio();
+    stuck?.close().catch(() => {});
+    for (let i = 0; i < 20 && audio.currentTime === 0; i++) await new Promise((done) => setTimeout(done, 50));
+    if (this.playing && audio.currentTime > 0) {
+      this.position = this.time() + 0.08;
+      this.wall = null;
+      this.seen = null;
+      this.#start(audio);
+    }
+    this.reviving = false;
+  }
+
   pause() {
     if (!this.playing) return;
-    this.position = ctx.currentTime - this.origin;
+    this.position = this.wall ? this.time() : ctx.currentTime - this.origin;
     this.playing = false;
     this.node.stop();
     this.node.disconnect();

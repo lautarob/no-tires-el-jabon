@@ -483,6 +483,7 @@ const playZone = $('play');
 playZone.addEventListener('pointerdown', (e) => {
   if (e.target.closest('#pause')) return;
   e.preventDefault();
+  source?.revive?.();
   tap(e.clientX < innerWidth / 2 ? -1 : 1, e);
 });
 playZone.addEventListener('contextmenu', (e) => e.preventDefault());
