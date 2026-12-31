@@ -16,7 +16,7 @@ export function skinTint(hex) {
 }
 
 // Piel húmeda: brillo en el borde y luz cálida que se cuela en las sombras.
-function skinMaterial(options) {
+export function skinMaterial(options) {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.5, envMapIntensity: 1, ...options });
   m.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `

@@ -1,352 +1,222 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeBeats, beatGrid, fitTaps } from '../js/beat.js';
-import { buildChart, DIFFICULTIES, MIN_GAP } from '../js/chart.js';
-import { DRAIN_TIME, Engine, floorTime, grade, KICK, recoverTime } from '../js/engine.js';
-import { CACHO, Commentator, PHRASES, PhraseBag } from '../js/phrases.js';
-import { isPlayable } from '../js/search.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { EDGE, Engine, grade, LEVELS, LIVES, START_GAP } from '../js/engine.js';
+import { CACHO, Commentator, PHRASES, PhraseBag, TAUNTS, tierAt } from '../js/phrases.js';
 
-// ---------- beat ----------
-const RATE = 44100;
-function drums(bpm, start, seconds) {
-  const out = new Float32Array(RATE * seconds);
-  const hit = (t, freq, decay, noise, gain) => {
-    const s = Math.round(t * RATE);
-    for (let i = 0; i < RATE * 0.2 && s + i < out.length; i++) {
-      const e = Math.exp(-i / (RATE * decay)) * gain;
-      out[s + i] += e * (noise ? Math.random() * 2 - 1 : Math.sin((2 * Math.PI * freq * i) / RATE));
-    }
-  };
-  const p = 60 / bpm;
-  for (let k = 0; start + k * p < seconds - 0.3; k++) {
-    hit(start + k * p, 60, 0.07, false, 0.9);
-    if (k % 2) hit(start + k * p, 0, 0.04, true, 0.4);
-    hit(start + (k + 0.5) * p, 0, 0.01, true, 0.15);
-  }
-  return out;
-}
-
-for (const [bpm, start] of [[92, 0.3], [104, 0.71], [128, 0.2], [140, 0.5]]) {
-  test(`detecta ${bpm} BPM y ubica los beats`, () => {
-    const r = analyzeBeats(drums(bpm, start, 30), RATE);
-    assert.ok(Math.abs(r.bpm - bpm) < 1, `bpm ${r.bpm}`);
-    const p = 60 / bpm;
-    for (const b of r.beats.slice(2, -2)) {
-      const x = (b - start) / p;
-      assert.ok(Math.abs((x - Math.round(x)) * p) < 0.03);
-    }
-  });
-}
-
-test('silencio y audio corto dan error claro', () => {
-  assert.throws(() => analyzeBeats(new Float32Array(RATE * 10), RATE), /ritmo/);
-  assert.throws(() => analyzeBeats(new Float32Array(RATE), RATE), /corto/);
-});
-
-test('los toques parejos dan tempo y fase', () => {
-  const jitter = [0.01, -0.015, 0.02, 0, -0.01, 0.012, -0.02, 0.005];
-  const fit = fitTaps(jitter.map((j, i) => 3 + i * 0.5 + j));
-  assert.ok(Math.abs(fit.bpm - 120) < 1.5);
-  assert.ok(Math.abs(fit.phase - 3) < 0.02);
-  assert.equal(fitTaps([1, 2]), null);
-});
-
-test('solo se ofrecen canciones que se pueden reproducir', () => {
-  const ok = { is_streamable: true, access: { stream: true }, is_stream_gated: false, duration: 200 };
-  assert.ok(isPlayable(ok));
-  for (const bad of [{ is_streamable: false }, { access: { stream: false } }, { is_stream_gated: true }, { is_unlisted: true }, { duration: 3000 }]) {
-    assert.ok(!isPlayable({ ...ok, ...bad }), JSON.stringify(bad));
-  }
-});
-
-// ---------- chart ----------
-for (const difficulty of Object.keys(DIFFICULTIES)) {
-  for (const bpm of [70, 104, 128, 174, 230]) {
-    test(`patrón ${difficulty} a ${bpm} BPM se puede tocar`, () => {
-      const { notes, end, period } = buildChart(beatGrid(0.4, 60 / bpm, 0, 60), { difficulty, to: 58 });
-      assert.ok(notes.length > 15);
-      assert.ok(end <= 58);
-      assert.equal(end, notes.at(-1).time);
-      assert.ok(Math.abs(period - 60 / bpm) < 0.001);
-      let same = 0;
-      for (let i = 1; i < notes.length; i++) {
-        assert.ok(notes[i].time - notes[i - 1].time >= MIN_GAP - 1e-9);
-        same = notes[i].side === notes[i - 1].side ? same + 1 : 0;
-        assert.ok(same < 2, 'tres seguidas de la misma mano');
-      }
-      assert.ok(notes.every((n) => n.side === 1 || n.side === -1));
-      const repeats = notes.filter((n, i) => i && n.side === notes[i - 1].side).length;
-      assert.ok(repeats / notes.length < 0.35, 'casi siempre alterna');
-    });
-  }
-}
-
-test('más dificultad da más notas, y la misma semilla el mismo patrón', () => {
-  const beats = beatGrid(0, 60 / 104, 0, 120);
-  const count = (difficulty) => buildChart(beats, { difficulty }).notes.length;
-  assert.ok(count('facil') < count('normal'));
-  assert.ok(count('normal') < count('dificil'));
-  assert.deepEqual(buildChart(beats, { seed: 3 }), buildChart(beats, { seed: 3 }));
-  assert.ok(buildChart(beats, { difficulty: 'facil' }).notes[1].time - buildChart(beats, { difficulty: 'facil' }).notes[0].time > 1.1);
-});
-
-// ---------- engine ----------
-const chartOf = (times, period = 0.5) => ({ notes: times.map(([time, side]) => ({ time, side })), end: times.at(-1)[0], period });
-function make(times, options = {}) {
+// ---------- motor ----------
+const DT = 1 / 60;
+function make(level = 'normal', options = {}) {
   const events = [];
-  const game = new Engine(chartOf(times), { ...options, onEvent: (e) => events.push(e) });
-  return { game, events, types: () => events.map((e) => e.type) };
-}
-const line = (n, gap = 0.5) => Array.from({ length: n }, (_, i) => [1 + i * gap, i % 2 ? 1 : -1]);
-
-test('perfect, good, puntaje y toques sueltos', () => {
-  const { game, events } = make([[1, -1], [2, 1], [3, -1]]);
-  game.press(-1, 1.05);
-  game.press(1, 1.5);
-  game.press(1, 2.12);
-  assert.deepEqual(events.filter((e) => e.type === 'judge').map((e) => [e.kind, e.side]), [['perfect', -1], ['good', 1]]);
-  assert.deepEqual([game.counts.perfect, game.counts.good, game.counts.slips, game.score], [1, 1, 0, 160]);
-  assert.ok(Math.abs(game.accuracy - 0.8) < 1e-9);
-});
-
-test('la mano equivocada hace resbalar el jabón', () => {
-  const { game, types } = make([[1, -1], [8, 1]]);
-  game.press(1, 1);
-  assert.deepEqual(types(), ['slip']);
-  assert.equal(game.soapPose(1).mode, 'floor');
-  assert.equal(game.nextNote, null);
-  assert.equal(game.counts.slips, 1);
-  assert.ok(Math.abs(game.closeness - 0.41) < 1e-9);
-});
-
-test('una nota perdida tira el jabón, con lado repetible según la semilla', () => {
-  const side = () => {
-    const { game } = make([[1, -1], [9, 1]]);
-    game.update(1.13);
-    assert.equal(game.phase, 'play');
-    game.update(1.15);
-    return game.floor.side;
+  const game = new Engine(level, { seed: 7, ...options, onEvent: (e) => events.push(e) });
+  const run = (seconds, each = () => {}) => {
+    for (let t = 0; t < seconds && !game.over; t += DT) {
+      each(game);
+      game.update(DT);
+    }
   };
-  assert.equal(side(), side());
-  const sides = new Set();
-  for (let seed = 1; seed < 20; seed++) {
-    const g = new Engine({ ...chartOf([[1, -1]]), seed });
-    g.update(1.2);
-    sides.add(g.floor.side);
-  }
-  assert.equal(sides.size, 2);
+  const until = (mode, each) => {
+    for (let i = 0; i < 60 * 60 && game.mode !== mode && !game.over; i++) {
+      each?.(game);
+      game.update(DT);
+    }
+    assert.equal(game.mode, mode);
+  };
+  return { game, events, types: () => events.map((e) => e.type), run, until };
+}
+// Sigue al jabón y corre al lugar donde cae.
+const follow = (g) => g.move(g.mode === 'air' ? g.land : g.soap + (g.soap - g.hand) * 0.6);
+
+test('arranca con cuenta regresiva y recién después se avanza', () => {
+  const { game, run } = make();
+  run(2);
+  assert.equal(game.mode, 'count');
+  assert.equal(game.metres, 0);
+  run(2, follow);
+  assert.equal(game.mode, 'carry');
+  assert.ok(game.metres > 2);
 });
 
-test('en el piso: el lado correcto lo junta y las notas cercanas no cuentan', () => {
-  const { game, types } = make(line(20));
-  game.update(0);
-  game.update(1.15);
-  const t = 2;
-  game.update(t);
-  game.press(game.floor.side, t);
-  assert.ok(types().includes('grab'));
+test('si nadie mueve las manos, el jabón se cae solo', () => {
+  const { game, until, events } = make();
+  until('fall');
+  assert.equal(game.counts.slips, 1);
+  assert.ok(Math.abs(game.dropAt - game.hand) >= EDGE * 0.9);
+  assert.ok([-1, 1].includes(events.find((e) => e.type === 'slip').side));
+});
+
+test('siguiendo al jabón se atajan los saltos', () => {
+  const { game, run, types } = make('facil');
+  run(30, follow);
+  assert.ok(game.counts.catches >= 2);
+  assert.ok(types().includes('pop') && types().includes('step'));
+  assert.equal(game.maxCombo >= 2, true);
+  assert.ok(game.score > 500);
+});
+
+test('si se cae: mira para atrás, vuelve y hay que juntarlo', () => {
+  const { game, until, types, run } = make();
+  until('fall');
+  until('look');
+  until('pick');
+  const order = types().filter((t) => ['slip', 'look', 'pick'].includes(t));
+  assert.deepEqual(order, ['slip', 'look', 'pick']);
+  const metres = game.metres;
+  run(0.5);
+  assert.equal(game.metres, metres);
+  game.reach(true);
+  assert.equal(game.mode, 'lift');
   assert.equal(game.counts.grabs, 1);
-  const resume = t + recoverTime(0.5);
-  assert.ok(game.nextNote.time >= resume);
-  game.update(resume - 0.01);
-  assert.equal(game.counts.slips, 1);
-  assert.ok(game.notes.filter((n) => n.time > 1 && n.time < resume).every((n) => n.state === 'skipped'));
+  until('carry');
+  assert.equal(game.lives, LIVES);
+  assert.ok(Math.abs(game.soap - game.hand) < 0.05);
 });
 
-test('patearlo para el lado equivocado acorta el tiempo y lo cambia de lado', () => {
-  const { game, types } = make([[1, -1], [20, 1]]);
-  game.update(1.2);
-  const { side, deadline } = game.floor;
-  const before = game.soapPose(1.3).t;
-  game.press(-side, 1.3);
-  assert.equal(game.floor.side, -side);
-  assert.ok(Math.abs(game.floor.deadline - (deadline - KICK)) < 1e-9);
-  assert.ok(game.soapPose(1.3).t > before);
-  assert.ok(types().includes('kick'));
+test('tocar fuera del jabón lo patea y acorta el tiempo', () => {
+  const { game, until, types } = make();
+  until('pick');
+  const before = game.progress;
+  game.reach(false);
+  assert.ok(game.progress > before);
+  assert.equal(game.mode, 'pick');
+  assert.equal(types().at(-1), 'kick');
 });
 
-test('vencido el plazo se va por la rejilla, y con el jabón nuevo se sigue', () => {
-  const { game, events } = make(line(60));
-  game.update(1.15);
-  assert.ok(Math.abs(game.floor.deadline - 1.15 - floorTime(0.5)) < 1e-9);
-  const gone = 1.16 + floorTime(0.5);
-  game.update(gone);
-  assert.deepEqual(events.find((e) => e.type === 'drain'), { type: 'drain', left: 2 });
-  assert.equal(game.soapPose(gone + DRAIN_TIME / 2).mode, 'drain');
-  game.update(gone + DRAIN_TIME);
-  assert.equal(game.phase, 'play');
-  assert.ok(game.nextNote.time >= gone + DRAIN_TIME + recoverTime(0.5));
-  assert.equal(game.counts.slips, 1);
+test('fuera del piso, tocar no hace nada', () => {
+  const { game, types } = make();
+  game.reach(true);
+  game.reach(false);
+  assert.equal(game.mode, 'count');
+  assert.deepEqual(types(), []);
 });
 
-test('sin jabones termina por la rejilla', () => {
-  const { game, events } = make([[1, -1], [8, 1], [15, -1], [40, 1]]);
-  for (let t = 0; t < 45 && !game.over; t += 1 / 60) {
-    game.update(t);
-    game.closeness = 0.2;
+test('si no lo junta se va por la rejilla, y sin jabones termina', () => {
+  const { game, until, events } = make('facil');
+  until('drain', (g) => (g.gap = 8));
+  assert.equal(game.lives, LIVES - 1);
+  assert.deepEqual(events.find((e) => e.type === 'drain'), { type: 'drain', left: LIVES - 1 });
+  for (let i = 0; i < 60 * 120 && !game.over; i++) {
+    game.gap = 8;
+    game.update(DT);
   }
   assert.equal(game.over, 'drain');
   assert.equal(game.lives, 0);
-  assert.equal(game.counts.drained, 3);
   assert.equal(events.filter((e) => e.type === 'over').length, 1);
 });
 
-test('si Cacho llega, te alcanzó', () => {
-  const { game } = make(line(400));
-  for (let t = 0; t < 200 && !game.over; t += 1 / 60) {
-    game.update(t);
-    if (game.floor) game.press(game.floor.side, t);
-  }
-  assert.equal(game.over, 'caught');
+test('parado Cacho se acerca y corriendo sin caídas se aleja', () => {
+  const { game, until, run } = make();
+  until('look');
+  const from = game.gap;
+  run(1);
+  assert.ok(from - game.gap > 0.7);
+  const other = make('facil');
+  other.run(3, follow);
+  other.game.gap = 5;
+  other.run(12, follow);
+  assert.ok(other.game.gap > 5);
+});
+
+test('si Cacho llega hay abrazo y después derrota, una sola vez', () => {
+  const { game, until, events, types } = make();
+  until('pick');
+  game.gap = 0.1;
+  until('hug');
   assert.equal(game.closeness, 1);
-  assert.equal(game.speed, 0);
+  for (let i = 0; i < 60 * 6; i++) game.update(DT);
+  assert.equal(game.over, 'caught');
+  assert.equal(types().filter((t) => t === 'hug').length, 1);
+  assert.deepEqual(events.at(-1), { type: 'over', reason: 'caught' });
 });
 
-test('el piso acerca a Cacho y atajar lo aleja, con piso en cero', () => {
-  const { game } = make([[1, -1], [30, 1]]);
-  game.update(1.15);
-  const after = game.closeness;
-  game.update(2.15);
-  assert.ok(game.closeness - after > 0.06 && game.closeness - after < 0.07);
-  const g = new Engine(chartOf(line(60)));
-  for (const n of g.notes) g.press(n.side, n.time);
-  assert.equal(g.closeness, 0);
+test('avisa cuando está cerca, sin parpadear en el límite', () => {
+  const { game, run, types } = make();
+  run(3, follow);
+  const near = () => types().filter((t) => t === 'near' || t === 'far');
+  for (const [gap, expected] of [[3.9, ['near']], [4.8, ['near']], [3.9, ['near']], [6, ['near', 'far']]]) {
+    game.gap = gap;
+    follow(game);
+    game.update(DT);
+    assert.deepEqual(near(), expected);
+  }
 });
 
-test('near y far avisan con histéresis', () => {
-  const { game, types } = make(line(100));
-  game.closeness = 0.65;
-  game.press(1, 1);
-  assert.deepEqual(types().filter((t) => t !== 'slip'), ['near']);
-  game.closeness = 0.6;
-  game.press(game.floor.side, 1.2);
-  assert.ok(!types().includes('far'));
-  game.closeness = 0.56;
-  const next = game.nextNote;
-  game.press(next.side, next.time);
-  assert.ok(types().includes('far'));
-});
-
-test('combo cada 10, multiplicador hasta 4 y metros', () => {
-  const { game, events } = make(line(45));
-  game.update(0);
-  for (const n of game.notes) game.press(n.side, n.time);
-  assert.deepEqual(events.filter((e) => e.type === 'combo').map((e) => e.n), [10, 20, 30, 40]);
-  assert.equal(game.multiplier, 4);
-  assert.equal(game.maxCombo, 45);
-  assert.equal(game.score, 9 * 100 + 10 * 200 + 10 * 300 + 16 * 400);
-  assert.ok(game.metres > 3 * 23);
-});
-
-test('en el piso se avanza despacio', () => {
-  const { game } = make([[1, -1], [30, 1]]);
-  game.update(0);
-  game.update(1.15);
-  const from = game.metres;
-  game.update(2.15);
-  assert.ok(Math.abs(game.metres - from - 0.8) < 1e-9);
-});
-
-test('en práctica solo termina la canción', () => {
-  const { game } = make(line(120), { practice: true });
-  for (let t = 0; t < 70 && !game.over; t += 1 / 60) game.update(t);
-  assert.equal(game.over, 'win');
-  assert.equal(game.lives, 3);
-  assert.ok(game.counts.drained > 3);
-  assert.ok(game.closeness < 1);
-});
-
-test('el final de la canción gana', () => {
-  const { game, events } = make([[1, -1]]);
-  game.press(-1, 1);
-  game.update(2.19);
+test('en práctica no se pierde', () => {
+  const { game, run } = make('dificil', { practice: true });
+  run(120);
   assert.equal(game.over, null);
-  game.update(2.21);
+  assert.equal(game.lives, LIVES);
+  assert.ok(game.gap >= 1.5 && game.counts.drained > 5);
+});
+
+test('llegar a la meta gana y premia los jabones que quedan', () => {
+  const { game, run } = make();
+  run(3, follow);
+  game.metres = game.rules.goal - 1;
+  const { score } = game;
+  run(2, follow);
   assert.equal(game.over, 'win');
-  assert.deepEqual(events.at(-1), { type: 'over', reason: 'win' });
+  assert.ok(game.score >= score + LIVES * 1000);
 });
 
-test('el jabón descansa, vuela al final del hueco y marca la próxima', () => {
-  const { game } = make([[1, -1], [3, 1], [3.4, 1]]);
-  game.update(0);
-  assert.deepEqual(game.nextNote, { side: -1, time: 1 });
-  assert.equal(game.untilNext, 1);
-  assert.deepEqual(game.soapPose(0), { mode: 'held', side: 1 });
-  assert.equal(game.soapPose(0.55).mode, 'air');
-  game.press(-1, 1);
-  // Hueco de 2 s: vuela los últimos 0,9.
-  assert.equal(game.soapPose(2.09).mode, 'held');
-  const air = game.soapPose(2.55);
-  assert.deepEqual([air.mode, air.from, air.to], ['air', -1, 1]);
-  assert.ok(Math.abs(air.t - 0.5) < 1e-9);
-  game.press(1, 3);
-  // Misma mano: sube y vuelve. Hueco de 0,4: vuela 0,3.
-  assert.equal(game.soapPose(3.09).mode, 'held');
-  assert.deepEqual([game.soapPose(3.25).from, game.soapPose(3.25).to], [1, 1]);
+test('la misma semilla da la misma partida, sin importar los cuadros por segundo', () => {
+  const play = (dt) => {
+    const game = new Engine('normal', { seed: 11 });
+    for (let t = 0; t < 7.5; t += dt) game.update(dt);
+    return [game.mode, game.counts.slips, Math.round(game.metres)];
+  };
+  assert.deepEqual(play(1 / 60), play(1 / 60));
+  assert.deepEqual(play(1 / 60), play(1 / 30));
 });
 
-test('la corrección adaptativa absorbe un desfasaje constante', () => {
-  const g = new Engine(buildChart(beatGrid(0, 0.6, 0, 60)), { adaptive: true });
-  for (const n of g.notes) g.press(n.side, n.time + 0.08);
-  assert.ok(Math.abs(g.shift - 0.08) < 0.02, `shift ${g.shift}`);
-  assert.equal(g.counts.slips, 0);
+test('una pausa larga entre cuadros no adelanta la partida', () => {
+  const { game } = make();
+  game.update(10);
+  assert.ok(game.time <= 0.26);
 });
 
 test('notas de letra', () => {
-  assert.deepEqual([1, 0.9, 0.75, 0.6, 0.1].map(grade), ['S', 'A', 'B', 'C', 'D']);
+  const of = (over, slips) => grade({ over, counts: { slips } });
+  assert.deepEqual([of('win', 0), of('win', 2), of('win', 5), of('caught', 2), of('drain', 6)], ['S', 'A', 'B', 'C', 'D']);
 });
 
-// ---------- ajuste de la persecución ----------
+// ---------- ajuste de dificultad ----------
 function random(seed) {
   let s = seed;
   return () => (s = (s * 16807) % 2147483647) / 2147483647;
 }
-
-// Un jugador que ataja `skill` de los tiros (casi siempre perfecto) y junta rápido.
-function play(skill, seed, { seconds = 100, bpm = 104, difficulty = 'normal' } = {}) {
-  const chart = buildChart(beatGrid(1, 60 / bpm, 0, seconds), { difficulty, seed });
-  const game = new Engine(chart);
+// Una persona: ve con demora, tiembla y tarda en agarrarlo.
+function person({ delay, noise, grab }, level, seed) {
+  const game = new Engine(level, { seed });
   const rnd = random(seed * 977 + 13);
-  let grabAt = null;
-  let note = null;
-  let will = false;
-  for (let t = 0; !game.over; t += 1 / 60) {
-    game.update(t);
-    if (game.floor) {
-      grabAt ??= t + 0.4 + rnd() * 0.3;
-      if (t >= grabAt) game.press(game.floor.side, t);
-      continue;
-    }
-    grabAt = null;
-    const next = game.nextNote;
-    if (!next) continue;
-    if (next.time !== note) {
-      note = next.time;
-      will = rnd() < skill;
-    }
-    if (will && t >= next.time) game.press(next.side, next.time + (rnd() < 0.8 ? 0.02 : 0.1));
+  const seen = [];
+  let wobble = 0;
+  for (let i = 0; i < 60 * 400 && !game.over; i++) {
+    seen.push(game.mode === 'air' ? game.land : game.soap + (game.soap - game.hand) * 0.5);
+    if (i % 15 === 0) wobble = (rnd() - 0.5) * 2 * noise;
+    game.move(seen[Math.max(0, i - Math.round(delay * 60))] + wobble);
+    if (game.mode === 'pick' && game.since > grab) game.reach(true);
+    game.update(DT);
   }
-  return game;
+  return game.over === 'win';
 }
+const wins = (who, level) => Array.from({ length: 80 }, (_, i) => person(who, level, i + 1)).filter(Boolean).length / 80;
+const GOOD = { delay: 0.14, noise: 0.12, grab: 0.7 };
+const CLUMSY = { delay: 0.34, noise: 0.55, grab: 1.8 };
 
-const SEEDS = Array.from({ length: 200 }, (_, i) => i + 1);
-const winRate = (skill, options) => SEEDS.filter((s) => play(skill, s, options).over === 'win').length / SEEDS.length;
-
-test('simulación: quien ataja todo siempre gana', () => {
-  for (const difficulty of Object.keys(DIFFICULTIES)) assert.equal(winRate(1, { difficulty, seconds: 200 }), 1);
+test('simulación: quien juega bien suele ganar y difícil cuesta más', () => {
+  const rates = Object.keys(LEVELS).map((level) => wins(GOOD, level));
+  assert.ok(rates[0] >= 0.9 && rates[1] >= 0.7, `${rates}`);
+  assert.ok(rates[2] <= rates[0], `${rates}`);
 });
 
-test('simulación: con 90% en normal se termina la canción', () => {
-  for (const seconds of [60, 100, 200]) {
-    const rate = winRate(0.9, { seconds });
-    assert.ok(rate >= 0.9, `${seconds} s: ${rate}`);
-  }
-});
-
-test('simulación: con 50% te alcanzan o se va el jabón', () => {
-  for (const seconds of [60, 100, 200]) {
-    const rate = winRate(0.5, { seconds });
-    assert.ok(rate <= 0.05, `${seconds} s: ${rate}`);
+test('simulación: con mucha torpeza no se gana en normal, y quieto nunca', () => {
+  assert.ok(wins(CLUMSY, 'normal') <= 0.15);
+  for (const level of Object.keys(LEVELS)) {
+    const { game, run } = make(level);
+    run(200);
+    assert.ok(['caught', 'drain'].includes(game.over), level);
+    assert.ok(game.gap <= START_GAP);
   }
 });
 
@@ -357,12 +227,12 @@ test('hay 60 frases o más, distintas y cortas', () => {
   assert.ok(all.length >= 60, `${all.length}`);
   assert.equal(new Set(all).size, all.length);
   for (const p of all) assert.ok(p.length <= 60, `${p.length}: ${p}`);
-  for (const kind of ['start', 'near', 'caught', 'perfect', 'combo', 'slip', 'grab', 'drain', 'over', 'win']) assert.ok(PHRASES[kind].length >= 5, kind);
+  for (const kind of ['start', ...TAUNTS, 'hug', 'caught', 'perfect', 'combo', 'slip', 'grab', 'drain', 'over', 'win']) assert.ok(PHRASES[kind].length >= 5, kind);
   for (const must of ['Ese jabón es mío, flaco', 'Hoy no te salva ni el Rexona', 'Con ese olor espantás hasta a las cucarachas', 'Dame el jabón que tengo el sobaco en estado de emergencia']) assert.ok(all.includes(must), must);
 });
 
 test('ninguna frase toca temas vedados', () => {
-  const banned = /agach|c[áa]rcel|pres[oi]diari|\bpresos?\b|penal\b|\bcana\b|sex|\bculo|\bcola\b|nalga|cachete|teta|pito|desnud|en bolas|toque(te)|manose|\bviol|te (mato|reviento|rompo|pego)|trompada|piña|cuchillo|gord[oa]|panz[ón]|pelad[oa]|enan[oa]|negr[oa]|jud[íi]|boliviano|paragua|villero|puto|trolo|mina\b|mierda|forro|boludo|pelotudo/i;
+  const banned = /agach|c[áa]rcel|pres[oi]diari|\bpresos?\b|penal\b|\bcana\b|sex|\bbes[oa]|\bgay\b|marica|\bculo|\bcola\b|nalga|cachete|teta|pito|desnud|en bolas|toque(te)|manose|\bviol|te (mato|reviento|rompo|pego)|trompada|piña|cuchillo|gord[oa]|panz[ón]|pelad[oa]|enan[oa]|negr[oa]|jud[íi]|boliviano|paragua|villero|puto|trolo|mina\b|mierda|forro|boludo|pelotudo/i;
   for (const p of all) assert.ok(!banned.test(p), p);
 });
 
@@ -373,20 +243,38 @@ test('las frases no se repiten seguidas y se agotan antes de volver', () => {
   assert.equal(new Set(said.slice(0, 3)).size, 3);
 });
 
-test('Cacho firma lo suyo y el relator no se atropella', () => {
+test('cada caída trae una frase de Cacho y el relator no se atropella', () => {
   const c = new Commentator(() => 0.99);
   const from = (kind, said) => {
     assert.ok(PHRASES[kind].includes(said?.text), `${kind}: ${said?.text}`);
     assert.equal(said.speaker, CACHO.includes(kind) ? 'cacho' : null);
   };
   from('start', c.say('start'));
-  from('perfect', c.react({ type: 'judge', kind: 'perfect' }, 0));
-  assert.equal(c.react({ type: 'judge', kind: 'perfect' }, 1), null);
-  assert.equal(c.react({ type: 'judge', kind: 'good' }, 20), null);
+  from('perfect', c.react({ type: 'catch', perfect: true }, 0));
+  assert.equal(c.react({ type: 'catch', perfect: true }, 1), null);
+  assert.equal(c.react({ type: 'catch', perfect: false }, 20), null);
   from('slip', c.react({ type: 'slip' }, 21));
-  from('near', c.react({ type: 'near' }, 21.1));
+  for (let i = 0; i < 20; i++) from('mid', c.taunt(5, 21.5 + i * 0.01));
   from('grab', c.react({ type: 'grab' }, 25));
-  from('combo', c.react({ type: 'combo', n: 10 }, 27));
-  from('drain', c.react({ type: 'drain' }, 27.1));
+  from('combo', c.react({ type: 'combo', n: 5 }, 27));
+  from('hug', c.react({ type: 'hug' }, 27.1));
   for (const [reason, kind] of [['caught', 'caught'], ['drain', 'over'], ['win', 'win']]) from(kind, c.final(reason));
+});
+
+test('Cacho se pone más cargoso a medida que se acerca', () => {
+  assert.deepEqual([10, 6, 3, 1, 0].map(tierAt), ['far', 'mid', 'close', 'top', 'top']);
+  assert.ok(TAUNTS.reduce((n, k) => n + PHRASES[k].length, 0) >= 30);
+  const c = new Commentator();
+  for (const gap of [10, 6, 3, 1]) assert.ok(PHRASES[tierAt(gap)].includes(c.taunt(gap, 1).text));
+  assert.equal(c.quietFor(4), 3);
+});
+
+// ---------- archivos ----------
+test('cada efecto tiene su mp3 y su crédito CC0', () => {
+  const files = readdirSync('assets/sfx').filter((f) => f.endsWith('.mp3'));
+  const list = readFileSync('js/audio.js', 'utf8').match(/const FILES = \{([^}]+)\}/)[1];
+  const expected = [...list.matchAll(/(\w+): (\d)/g)].flatMap(([, name, n]) => (Number(n) ? Array.from({ length: Number(n) }, (_, i) => `${name}${i + 1}.mp3`) : [`${name}.mp3`]));
+  assert.deepEqual(files.sort(), expected.sort());
+  const credits = readFileSync('assets/sfx/CREDITOS.md', 'utf8');
+  for (const f of files) assert.match(credits, new RegExp(`\\| ${f.replace('.', '\\.')} \\|.*freesound\\.org.*CC0`), f);
 });

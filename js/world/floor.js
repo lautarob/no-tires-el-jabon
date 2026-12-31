@@ -83,6 +83,7 @@ export class Floor {
             vec2 wob = ripple * mix(0.05, 0.022, puddle) + tn.xy * 0.05 * (1.0 - puddle);
             vec3 mirror = texture2D(tReflect, ruv + wob).rgb;
             if (puddle < 0.9) mirror = mirror * 0.4 + 0.3 * (texture2D(tReflect, ruv + wob + vec2(0.006, 0.012)).rgb + texture2D(tReflect, ruv + wob - vec2(0.006, -0.018)).rgb);
+            mirror = min(mirror, vec3(0.95)); // el reflejo de las lámparas no quema el piso
             float fres = 0.05 + 0.95 * pow(1.0 - max(dot(normal, normalize(vViewPosition)), 0.0), 4.0);
             float amount = clamp(mix(0.16 + fres * 0.6, 0.3 + fres * 0.85, puddle), 0.0, 0.92) * (1.0 - suds);
             outgoingLight = mix(outgoingLight, mirror, amount);

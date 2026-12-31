@@ -1,49 +1,37 @@
-import { analyzeBeats, beatGrid, fitTaps } from './beat.js';
-import { buildChart } from './chart.js';
-import { DRAIN_TIME, Engine, grade, LIVES } from './engine.js';
-import { Commentator } from './phrases.js';
-import { BufferSource, ClockSource, decodeSong, gulp, liveliestStart, releaseAudio, renderDemo, splash, squeak, unlockAudio } from './audio.js';
-import { LOCAL_TRACKS, downloadTrack, searchTracks } from './search.js';
+import { Engine, LEVELS, LIVES, START_GAP, grade } from './engine.js';
+import { Commentator, tierAt } from './phrases.js';
+import { preloadSounds, Sound, speech } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const choice = (name) => document.querySelector(`input[name=${name}]:checked`).value;
-const EXTERNAL_SECONDS = { short: 45, long: 100 };
-const SHORT_SECONDS = 60;
-const LEAD_IN = 2.4;
-const TAPS_NEEDED = 12;
-const HOME_PERIOD = 60 / 104;
 const CAPTION_SECONDS = 2.6;
 const TITLES = { caught: '¡Te alcanzó!', drain: 'Se fue por la rejilla', win: '¡Ducha feliz!' };
 const QUALITY_LABELS = { low: 'Baja', medium: 'Media', ultra: 'Ultra' };
+const GRAB_RADIUS = 95; // píxeles alrededor del jabón que cuentan como agarrarlo
+const number = (v) => Math.round(v).toLocaleString('es-AR');
 
+const safe = (task) => {
+  try {
+    return task();
+  } catch {
+    return null; // modo privado: se juega sin guardar
+  }
+};
 const store = {
-  get(key) {
-    try {
-      return localStorage.getItem(`ntj:${key}`);
-    } catch {
-      return null; // modo privado: se juega sin guardar
-    }
-  },
-  set(key, value) {
-    try {
-      localStorage.setItem(`ntj:${key}`, value);
-    } catch {}
-  },
+  get: (key) => safe(() => localStorage.getItem(`ntj:${key}`)),
+  set: (key, value) => safe(() => localStorage.setItem(`ntj:${key}`, value)),
 };
 
 let world = null;
 let screen = 'boot';
-let song = null; // { track, audio?: {buffer, beats, bpm, strengthAt}, kind: audio | clock }
-let source = null;
 let round = null; // partida en curso
 let ended = null; // lo que muestra el mundo en la pantalla final
-let job = 0; // descarta respuestas de pedidos viejos
+let sound = null;
 
 // ---------- Pantallas ----------
 function show(name) {
   screen = name;
   for (const el of document.querySelectorAll('.screen')) el.hidden = el.id !== name && !(name === 'paused' && el.id === 'play');
-  if (name !== 'loading') $('toast').hidden = true;
 }
 
 let toastTimer;
@@ -51,178 +39,42 @@ function toast(message) {
   clearTimeout(toastTimer);
   $('toast').textContent = message;
   $('toast').hidden = false;
-  toastTimer = setTimeout(() => ($('toast').hidden = true), 6000);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 5000);
 }
-
-let cancelLoading = () => {};
-async function withLoading(text, back, task) {
-  const id = ++job;
-  const abort = new AbortController();
-  cancelLoading = () => {
-    job++;
-    abort.abort();
-    show(back);
-  };
-  $('loading-text').textContent = text;
-  show('loading');
-  try {
-    return { value: await task(abort.signal), current: id === job };
-  } catch (error) {
-    if (id === job) {
-      show(back);
-      toast(error instanceof TypeError ? 'No hay conexión. Probá de nuevo.' : error.message);
-    }
-    return { current: false };
-  }
-}
-
-$('cancel').addEventListener('click', () => cancelLoading());
 
 document.addEventListener('click', (e) => {
   const target = e.target.closest('[data-go]');
   if (!target) return;
-  job++;
   stopRound();
   ended = null;
-  if (target.dataset.go === 'search') openSearch();
-  else show(target.dataset.go);
+  show(target.dataset.go);
 });
 
-// ---------- Elegir canción ----------
-function openSearch() {
-  show('search');
-  if (!$('results').childElementCount) runSearch('');
-}
-
-let searchId = 0;
-async function runSearch(query) {
-  const id = ++searchId;
-  const status = $('search-status');
-  status.textContent = 'Buscando...';
-  $('results').replaceChildren();
-  let tracks;
-  let message;
-  try {
-    tracks = await searchTracks(query);
-    message = query ? '' : 'Lo más escuchado del mes en Audius';
-    if (!tracks.length) {
-      tracks = LOCAL_TRACKS;
-      message = 'No encontré nada con ese nombre. Audius tiene artistas independientes: probá con un género, o con una de estas.';
-    }
-  } catch (error) {
-    tracks = LOCAL_TRACKS;
-    message = error.message;
+// ---------- Sonido ----------
+// iPhone solo deja sonar desde un toque terminado, así que se prueba en cada uno.
+// El juego nunca espera al audio.
+function wakeSound() {
+  if (!world) return;
+  if (!sound) {
+    sound = new Sound(musicMode());
+    speech.unlock();
   }
-  if (id !== searchId) return;
-  status.textContent = message;
-  $('results').append(...tracks.map(resultRow));
+  sound.touch();
 }
+for (const type of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(type, wakeSound, { capture: true, passive: true });
 
-// Algunas portadas de Audius no cargan: en ese caso va el ícono del juego.
-function setCover(img, src) {
-  img.onerror = () => {
-    img.onerror = null;
-    img.src = 'icon.svg';
-  };
-  img.src = src || 'icon.svg';
-}
+// En el menú suena el himno, salvo que se haya elegido otra cosa.
+const musicMode = () => {
+  const mode = choice('music');
+  return mode === 'both' && !round ? 'disco' : mode;
+};
+const syncMusic = () => sound?.music?.setMode(musicMode());
 
-function element(tag, text) {
-  const el = document.createElement(tag);
-  if (text !== undefined) el.textContent = text;
-  return el;
-}
-
-function resultRow(track) {
-  const li = element('li');
-  const button = element('button');
-  const img = element('img');
-  img.alt = '';
-  img.loading = 'lazy';
-  setCover(img, track.cover);
-  const text = element('div');
-  text.append(element('strong', track.title), element('span', track.artist));
-  button.append(img, text);
-  button.addEventListener('click', () => pickTrack(track));
-  li.append(button);
-  return li;
-}
-
-$('search-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const query = $('query').value.trim();
-  $('query').blur();
-  runSearch(query);
-});
-
-async function pickTrack(track) {
-  unlockAudio();
-  const { value, current } = await withLoading('Bajando la canción...', 'search', async (signal) => {
-    const data = await downloadTrack(track, (p) => ($('loading-text').textContent = `Bajando la canción... ${Math.round(p * 100)}%`), signal);
-    if (!signal.aborted) $('loading-text').textContent = 'Buscando el ritmo...';
-    return decodeSong(data);
-  });
-  if (current) ready({ kind: 'audio', track, audio: value, back: 'search' });
-}
-
-$('file').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
-  if (file.size > 60e6) return toast('Ese archivo es muy grande. Probá con uno de menos de 60 MB.');
-  unlockAudio();
-  const { value, current } = await withLoading('Buscando el ritmo...', 'home', async () => decodeSong(await file.arrayBuffer()));
-  const title = file.name.replace(/\.[^.]+$/, '');
-  if (current) ready({ kind: 'audio', track: { id: `file:${title}`, title, artist: 'Tu archivo' }, audio: value, back: 'home' });
-});
-
-let demoSong = null;
-$('demo').addEventListener('click', async () => {
-  unlockAudio();
-  const { current } = await withLoading('Armando el tema...', 'home', async () => {
-    if (demoSong) return;
-    const buffer = await renderDemo();
-    demoSong = { buffer, ...analyzeBeats(buffer.getChannelData(0), buffer.sampleRate) };
-  });
-  if (current) ready({ kind: 'audio', track: { id: 'demo', title: 'Funk de la Jabonera', artist: 'Tema del juego' }, audio: demoSong, back: 'home' });
-});
-
-$('external-start').addEventListener('click', () => {
-  ready({ kind: 'clock', track: { id: 'external', title: 'Tu música', artist: 'Suena en otra app' }, back: 'external' });
-});
-
-// ---------- Antes de jugar ----------
-function ready(next) {
-  song = next;
-  const { track } = song;
-  $('song-title').textContent = track.title;
-  $('song-artist').textContent = track.artist;
-  const bpm = song.audio?.bpm;
-  $('song-bpm').textContent = bpm ? `${Math.round(bpm)} BPM` : 'El pulso lo marcás vos';
-  setCover($('song-cover'), track.cover);
-  $('song-credit').hidden = !track.page;
-  if (track.page) {
-    $('song-credit').href = track.page;
-    $('song-credit').textContent = `Escuchar en ${track.source}`;
-  }
-  $('sync-row').hidden = song.kind !== 'audio';
-  show('ready');
-  $('ready').scrollTop = 0;
-}
-
-$('ready-back').addEventListener('click', () => show(song.back));
-
-const updateModeNote = () =>
-  ($('mode-note').textContent =
-    choice('mode') === 'practice' ? 'En práctica no perdés jabones y Cacho no te alcanza: llegás hasta el final.' : 'Tocá el lado de la mano cuando llega el jabón.');
-$('mode').addEventListener('change', updateModeNote);
-updateModeNote();
-
-// ---------- Ajustes guardados ----------
+// ---------- Ajustes ----------
 const radio = (name, value) => document.querySelector(`input[name=${name}][value="${value}"]`);
 
-/** Restaura lo elegido la vez pasada y avisa cada cambio al mundo. */
-function setting(name, apply) {
+/** Restaura lo elegido la vez pasada y avisa cada cambio. */
+function setting(name, apply = () => {}) {
   const saved = radio(name, store.get(name));
   if (saved) saved.checked = true;
   for (const input of document.querySelectorAll(`input[name=${name}]`)) {
@@ -232,9 +84,23 @@ function setting(name, apply) {
     });
   }
 }
+const MODE_NOTES = {
+  play: () => `Llegá a los ${LEVELS[choice('difficulty')].goal} metros sin quedarte sin jabones y sin que te alcance Cacho.`,
+  practice: () => 'En práctica no perdés jabones y Cacho no te alcanza: llegás hasta el final.',
+};
+const updateModeNote = () => ($('mode-note').textContent = MODE_NOTES[choice('mode')]());
+setting('difficulty', updateModeNote);
+setting('mode', updateModeNote);
+updateModeNote();
+setting('music', syncMusic);
+setting('voice', (v) => setVoice(v));
 setting('skin', (v) => world?.setSkin(Number(v)));
-setting('camera', (v) => world?.setCamera(v));
 setting('quality', (v) => applyQuality(v));
+function setVoice(value) {
+  speech.on = value === 'on';
+  if (!speech.on) speech.stop();
+}
+setVoice(choice('voice'));
 radio('quality-pause', choice('quality')).checked = true;
 for (const input of document.querySelectorAll('input[name=quality-pause]')) {
   input.addEventListener('change', () => {
@@ -255,145 +121,131 @@ function showQuality() {
   for (const note of document.querySelectorAll('.quality-note')) note.textContent = text;
 }
 
-const sync = $('sync');
-sync.value = store.get('sync') || 0;
-const showSync = () => ($('sync-value').textContent = `${sync.value > 0 ? '+' : ''}${sync.value} ms`);
-showSync();
-sync.addEventListener('input', () => {
-  showSync();
-  store.set('sync', sync.value);
-});
-
-$('start').addEventListener('click', start);
-
+// ---------- Partida ----------
 function start() {
   stopRound();
   ended = null;
-  unlockAudio();
-  if (song.kind === 'audio') return startAudio();
-  releaseAudio();
-  source = new ClockSource();
-  calibrate();
-}
-
-async function startAudio() {
-  const { audio } = song;
-  const { duration } = audio.buffer;
-  const short = choice('length') === 'short';
-  // "Corta" juega el minuto con más ritmo, no el comienzo, que suele ser una intro.
-  const from = short && duration > SHORT_SECONDS ? liveliestStart(audio, SHORT_SECONDS) : 0;
-  const to = from ? from + SHORT_SECONDS : short ? Math.min(duration, SHORT_SECONDS) : duration;
-  const chart = buildChart(audio.beats, {
-    difficulty: choice('difficulty'),
-    strengthAt: audio.strengthAt,
-    from: from + 0.05,
-    to: to - 0.5,
-    seed: hash(song.track.id),
-  });
-  const player = new BufferSource(audio.buffer, from - LEAD_IN);
-  source = player;
-  try {
-    await player.play();
-  } catch (error) {
-    return toast(error.message);
-  }
-  // Mientras arrancaba el audio pudo haberse salido o empezado otra.
-  if (source !== player) return player.stop();
-  begin(chart, -Number(sync.value) / 1000);
-}
-
-function hash(text) {
-  let h = 2166136261;
-  for (const ch of text) h = Math.imul(h ^ ch.codePointAt(0), 16777619);
-  return h >>> 0;
-}
-
-// ---------- Marcar el pulso (música que no podemos analizar) ----------
-let taps = [];
-function calibrate() {
-  taps = [];
-  paintTaps();
-  $('calibrate-note').textContent = 'Seguí el golpe principal con toques parejos.';
-  show('calibrate');
-}
-const paintTaps = () => ($('tap-count').textContent = TAPS_NEEDED - taps.length);
-
-$('calibrate').addEventListener('pointerdown', (e) => {
-  if (e.target.closest('.back') || !source) return;
-  e.preventDefault();
-  const t = eventTime(e);
-  if (taps.length && t - taps.at(-1) > 2) taps = []; // se cortó: arranca de nuevo
-  if (taps.length && t - taps.at(-1) < 0.15) return;
-  taps.push(t);
-  paintTaps();
-  $('tap-count').classList.remove('hit');
-  void $('tap-count').offsetWidth;
-  $('tap-count').classList.add('hit');
-  if (taps.length < TAPS_NEEDED) return;
-  const fit = fitTaps(taps);
-  if (!fit || fit.error > 0.09) {
-    taps = [];
-    paintTaps();
-    $('calibrate-note').textContent = 'Salió desparejo. Probá otra vez, siguiendo el bombo.';
-    return;
-  }
-  const from = source.time() + 2.6;
-  const to = from + EXTERNAL_SECONDS[choice('length')];
-  const beats = beatGrid(fit.phase, fit.period, from, to);
-  const chart = buildChart(beats, { difficulty: choice('difficulty'), from, to, seed: hash(song.track.id) });
-  begin(chart, 0);
-});
-
-$('calibrate-back').addEventListener('click', () => {
-  stopRound();
-  show('ready');
-});
-
-// ---------- Partida ----------
-function begin(chart, shift) {
   const practice = choice('mode') === 'practice';
-  const game = new Engine(chart, { practice, adaptive: song.kind !== 'audio', onEvent: onGameEvent });
-  game.shift = shift;
-  const comments = new Commentator();
-  round = { game, chart, comments, practice, start: source.time(), paused: false };
+  const level = choice('difficulty');
+  const game = new Engine(level, { practice, seed: Math.floor(Math.random() * 2 ** 31), onEvent: onGameEvent });
+  round = { game, level, practice, comments: new Commentator(), time: 0, paused: false, act: 'flex', nextTaunt: 8, flop: 0, drip: 1 };
+  if (location.hostname === '127.0.0.1') globalThis.game = game; // para probar en la compu
   hud.reset();
-  $('coach').classList.remove('gone');
-  $('coach').textContent = 'Tocá la mitad de la pantalla donde cae el jabón\nIzquierda o derecha, justo cuando llega';
+  syncMusic();
+  $('coach').textContent = COACH.carry;
   show('play');
-  caption(comments.say('start'));
+  caption(round.comments.say('start'), true);
   keepAwake();
   if (document.hidden) pause();
 }
+$('start').addEventListener('click', start);
+$('restart').addEventListener('click', start);
+$('again').addEventListener('click', start);
+
+const COACH = {
+  carry: 'Deslizá el dedo para mover las manos\ny que el jabón no se te vaya de costado',
+  air: '¡Saltó! Llevá las manos al círculo',
+  pick: '¡Tocá el jabón antes de que llegue a la rejilla!',
+};
+
+// Lo que hace mientras corre: de lejos posa, después revolea la toalla y al final estira los brazos.
+const ACTS = { far: ['flex', 'crab'], mid: ['whip', 'crab', 'flex'], close: ['whip', 'flex'], top: ['reach'] };
+const CRACK_AT = 1.18; // segundos hasta el chasquido, igual que en el mundo 3D
+
+const HAPTICS = { pop: 25, slip: [30, 30, 30], look: 90, grab: 20, drain: 120, hug: [80, 60, 80, 60, 160] };
 
 function onGameEvent(e) {
-  const { comments } = round;
+  const { comments, game } = round;
   world.event(e);
+  if (e.type in HAPTICS) navigator.vibrate?.(HAPTICS[e.type]);
+  sounds(e, game);
   if (e.type === 'over') return finish(e.reason);
-  const phrase = comments.react(e, source.time());
-  if (phrase) caption(phrase);
-  const audible = song.kind === 'audio';
-  if (e.type === 'judge') {
-    if (audible) squeak(e.kind === 'perfect');
-    navigator.vibrate?.(e.kind === 'perfect' ? 20 : 10);
-  } else if (e.type === 'slip') {
-    if (audible) splash();
-    navigator.vibrate?.([30, 30, 30]);
-  } else if (e.type === 'grab') {
-    if (audible) squeak(false);
-  } else if (e.type === 'drain') {
-    if (audible) gulp();
-    navigator.vibrate?.(120);
+  if (e.type === 'look') {
+    const acts = ACTS[tierAt(game.gap)];
+    round.act = acts[game.counts.slips % acts.length];
+    if (round.act === 'whip') sound?.crack(CRACK_AT, 0.9);
+    round.nextTaunt = round.time + 9;
+    return caption(comments.taunt(game.gap, round.time), true);
+  }
+  const phrase = comments.react(e, round.time);
+  if (phrase) caption(phrase, e.type === 'hug');
+}
+
+function sounds(e, game) {
+  if (!sound) return;
+  const pan = Math.max(-0.7, Math.min(0.7, game.soap * 0.6));
+  switch (e.type) {
+    case 'step':
+      return sound.play('step', { volume: 1.1, pan: e.foot * 0.25, echo: 0.55 });
+    case 'pop':
+      sound.play(e.kind === 'foam' ? 'splash' : 'thud', { volume: e.kind === 'foam' ? 1.6 : 0.8, echo: 0.5 });
+      return sound.play('slip', { volume: 0.35, pan });
+    case 'catch':
+      return sound.play('squish', { volume: e.perfect ? 1 : 0.75, pan, rate: e.perfect ? 1.12 : 1 });
+    case 'slip':
+      sound.play('slip', { volume: 0.7, pan });
+      return sound.play('thud', { volume: 1.5, pan: e.side * 0.4, echo: 1, delay: 0.45 });
+    case 'look':
+      return sound.music?.sting();
+    case 'kick':
+      return sound.play('thud', { volume: 0.8, rate: 1.3 });
+    case 'grab':
+      return sound.play('squish', { volume: 1.1, rate: 0.9 });
+    case 'drain':
+      return sound.play('gulp', { volume: 1.6, echo: 0.8 });
+    case 'hug':
+      sound.music?.sting();
+      return sound.play('hug', { volume: 1.5, delay: 0.55, echo: 0.3 });
+    case 'over':
+      return sound.music?.end(e.reason === 'win');
   }
 }
 
-function caption({ text, speaker }) {
+// Lo que suena todo el tiempo: duchas, goteo, y Cacho según lo cerca que esté.
+function ambience(dt) {
+  if (!sound?.alive) return;
+  const game = round?.game;
+  const live = game && !round.paused && screen === 'play';
+  const facing = live && (game.mode === 'look' || game.mode === 'hug');
+  const closeness = live ? game.closeness : 0;
+  sound.music?.update(live ? (facing ? Math.max(0.85, closeness) : closeness) : 0);
+  sound.loop('shower', live ? 0.5 : 0.22, { low: facing ? 5200 : 9000 });
+  sound.loop('breath', !live || game.mode === 'count' ? 0 : facing ? 1.5 : closeness ** 1.6 * 1.1, { low: facing ? 0 : 1500 + closeness * 4500, rate: 0.92 + closeness * 0.25, echo: facing ? 0.1 : 0.5 });
+  sound.loop('slide', live && game.mode === 'pick' ? 0.32 : 0, { echo: 0.6 });
+  sound.loop('scrub', live && game.mode === 'hug' && game.progress > 0.3 ? 1.1 : 0, { echo: 0.15 });
+  if (!live) return;
+  round.drip -= dt;
+  if (round.drip < 0) {
+    round.drip = 0.6 + Math.random() * 2.4;
+    sound.play('drip', { volume: 0.25 + Math.random() * 0.4, pan: Math.random() * 1.6 - 0.8, echo: 1.1 });
+  }
+  round.flop -= dt;
+  if (round.flop < 0 && game.mode !== 'count' && !(game.mode === 'hug' && game.progress > 0.13)) {
+    round.flop = 0.33 - closeness * 0.05;
+    round.side = -(round.side ?? 1);
+    sound.play('flop', { volume: facing ? 1.4 : 0.12 + closeness ** 1.4, pan: round.side * 0.2, echo: 0.9 - closeness * 0.5, low: facing ? 0 : 1300 + closeness * 6000 });
+  }
+}
+
+// Mientras corrés también lo escuchás atrás, más seguido cuanto más cerca está.
+function heckle() {
+  const { game, comments, time } = round;
+  if (game.mode !== 'carry' || time < round.nextTaunt || game.gap > 9 || game.bump.in < 1.2 || comments.quietFor(time) < 2.6) return;
+  round.nextTaunt = time + 5 + game.gap * 0.7 + Math.random() * 3;
+  caption(comments.taunt(game.gap, time), true);
+  if (Math.random() < 0.45) sound?.crack(0.5, 0.15 + game.closeness * 0.45);
+}
+
+function caption({ text, speaker }, aloud = false) {
   const box = $('caption');
   $('caption-text').textContent = text;
   box.classList.toggle('cacho', speaker === 'cacho');
+  box.classList.toggle('big', ['look', 'hug'].includes(round.game.mode));
   box.hidden = true;
   void box.offsetWidth; // reinicia la animación
   box.hidden = false;
-  round.captionUntil = source.time() + CAPTION_SECONDS;
+  round.captionUntil = round.time + CAPTION_SECONDS;
+  if (speaker === 'cacho' && aloud) speech.say(text, ['look', 'hug'].includes(round.game.mode) ? 1 : 0.35 + round.game.closeness * 0.5);
 }
 
 // El HUD es DOM: solo se toca lo que cambió.
@@ -409,11 +261,15 @@ const hud = {
     $('caption').hidden = true;
     $('count').textContent = '';
   },
-  update(time) {
-    const { game, start, chart } = round;
-    this.set('score', game.score, (v) => ($('hud-score').textContent = v.toLocaleString('es-AR')));
-    this.set('combo', game.combo, (v) => ($('hud-combo').textContent = `${v} seguidas · x${game.multiplier}`));
-    this.set('metres', Math.floor(game.metres), (v) => ($('hud-metres').textContent = `${v} m`));
+  update() {
+    const { game, time } = round;
+    const { goal } = game.rules;
+    this.set('score', Math.round(game.score), (v) => ($('hud-score').textContent = number(v)));
+    this.set('combo', game.multiplier, (v) => ($('hud-combo').textContent = `x${v}`));
+    this.set('metres', Math.floor(game.metres), (v) => {
+      $('hud-metres').textContent = `${v}/${goal} m`;
+      $('hud-progress').style.transform = `scaleX(${v / goal})`;
+    });
     this.set('lives', game.lives, (v) => {
       [...$('hud-lives').children].forEach((icon, i) => icon.classList.toggle('lost', i >= v));
       $('hud-lives').setAttribute('aria-label', `Jabones: ${v} de ${LIVES}`);
@@ -423,32 +279,34 @@ const hud = {
       $('chase-face').style.left = `${v}%`;
       $('hud-chase').setAttribute('aria-valuenow', v);
     });
+    this.set('gap', Math.ceil(Math.min(START_GAP, game.gap)), (v) => ($('hud-gap').textContent = `${v} m`));
     this.set('near', game.near, (v) => $('hud-chase').classList.toggle('near', v));
-    const length = chart.end + game.shift + 1.2 - start;
-    this.set('progress', Math.round(Math.min(1, Math.max(0, (time - start) / length)) * 500), (v) => ($('hud-progress').style.transform = `scaleX(${v / 500})`));
-    this.set('floor', game.floor?.side ?? 0, (side) => {
-      $('floor-hint').hidden = !side;
-      $('floor-hint').textContent = side ? `¡Juntalo! Tocá a la ${side < 0 ? 'izquierda ←' : 'derecha →'}` : '';
-      $('zone-left').classList.toggle('target', side < 0);
-      $('zone-right').classList.toggle('target', side > 0);
-      if (side) $('coach').classList.add('gone');
+    this.set('mode', game.mode, (mode) => {
+      $('floor-hint').hidden = mode !== 'pick';
+      $('play').classList.toggle('looking', mode === 'look' || mode === 'hug');
+      if (mode === 'air' && game.counts.catches < 2) $('coach').textContent = COACH.air;
+      if (mode === 'carry') $('coach').textContent = COACH.carry;
     });
-    // Cuenta regresiva antes del primer tiro.
-    const first = game.notes[0];
-    const until = first ? (game.noteTime(first) - time) / chart.period : 0;
-    this.set('count', until > 1 && until <= 4 ? Math.ceil(until) - 1 : 0, (v) => ($('count').textContent = v || ''));
+    const teach = (time < 9 && ['count', 'carry'].includes(game.mode)) || (game.mode === 'air' && game.counts.catches < 2);
+    this.set('coach', teach, (v) => $('coach').classList.toggle('gone', !v));
+    const left = game.mode === 'count' ? Math.max(1, Math.ceil((1 - game.progress) * 3)) : 0;
+    this.set('count', left, (v) => ($('count').textContent = v || ''));
+    this.set('bump', (game.mode === 'carry' && game.bump.in < 1.5 && game.bump.kind) || '', (kind) => {
+      $('warn').hidden = !kind;
+      $('warn').textContent = kind === 'foam' ? '¡Espuma!' : '¡Permiso!';
+    });
     if (round.captionUntil && time > round.captionUntil) {
       $('caption').hidden = true;
       round.captionUntil = 0;
     }
-    if (time > start + 8) $('coach').classList.add('gone');
   },
 };
 
 function stopRound() {
   round = null;
-  source?.stop();
-  source = null;
+  speech.stop();
+  sound?.resume();
+  syncMusic();
   wakeLock?.release().catch(() => {});
   wakeLock = null;
 }
@@ -464,205 +322,222 @@ async function keepAwake() {
   }
 }
 
-// Convierte el instante real del toque (no el de proceso) a tiempo de canción.
-function eventTime(e) {
-  const lag = Math.max(0, Math.min(0.1, (performance.now() - e.timeStamp) / 1000));
-  return source.time() - lag;
-}
-
-function tap(side, e) {
-  if (!round || round.paused) return;
-  const zone = $(side < 0 ? 'zone-left' : 'zone-right');
-  zone.classList.remove('flash');
-  void zone.offsetWidth;
-  zone.classList.add('flash');
-  round.game.press(side, eventTime(e));
-}
-
+// ---------- Controles ----------
+// El dedo arrastra las manos desde donde estén; con mouse, las manos siguen al puntero.
+let drag = null;
+const reachPixels = () => Math.min(innerWidth, 520) * 0.3;
 const playZone = $('play');
 playZone.addEventListener('pointerdown', (e) => {
   if (e.target.closest('#pause')) return;
   e.preventDefault();
-  source?.revive?.();
-  tap(e.clientX < innerWidth / 2 ? -1 : 1, e);
+  if (!round || round.paused) return;
+  drag = { id: e.pointerId, x: e.clientX };
+  if (round.game.mode === 'pick') round.game.reach(world.distanceToSoap(e.clientX, e.clientY) < GRAB_RADIUS);
 });
+addEventListener('pointermove', (e) => {
+  if (!round || round.paused || screen !== 'play') return;
+  const { game } = round;
+  if (e.pointerType === 'mouse') return game.move((e.clientX / innerWidth - 0.5) * innerWidth / reachPixels() / 1.2);
+  if (drag?.id !== e.pointerId) return;
+  game.move(game.target + (e.clientX - drag.x) / reachPixels());
+  drag.x = e.clientX;
+});
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, (e) => drag?.id === e.pointerId && (drag = null));
 playZone.addEventListener('contextmenu', (e) => e.preventDefault());
 // Safari de iPhone ignora touch-action en algunos gestos: se frena el scroll y el zoom a mano.
 playZone.addEventListener('touchstart', (e) => e.target.closest('#pause') || e.preventDefault(), { passive: false });
 
-const KEYS = { ArrowLeft: -1, KeyF: -1, ArrowRight: 1, KeyJ: 1 };
+const KEYS = { ArrowLeft: -1, KeyA: -1, ArrowRight: 1, KeyD: 1 };
+const held = new Set();
 addEventListener('keydown', (e) => {
-  if (screen === 'paused' && e.code === 'Escape') return $('resume').click();
-  if (screen !== 'play') return;
+  if (screen === 'paused' && e.code === 'Escape') return resume();
+  if (screen !== 'play' || e.target.closest?.('#pause')) return;
   if (e.code === 'Escape') return pause();
-  if (e.repeat || !(e.code in KEYS)) return;
+  if (e.code in KEYS) held.add(e.code);
+  else if (e.code === 'Space' || e.code === 'Enter') e.repeat || round?.game.reach(true);
+  else return;
   e.preventDefault();
-  tap(KEYS[e.code], e);
 });
+addEventListener('keyup', (e) => held.delete(e.code));
+addEventListener('blur', () => held.clear());
 
 function pause() {
   if (screen !== 'play' || !round) return;
   round.paused = true;
-  source.pause();
-  // Si la música suena en otra app no se puede frenar: hay que volver a marcar el pulso.
-  $('resume').textContent = song.kind === 'clock' ? 'Volver a marcar el pulso' : 'Seguir';
+  held.clear();
+  drag = null;
+  sound?.pause();
   show('paused');
 }
-$('pause').addEventListener('click', pause);
-
-$('resume').addEventListener('click', async () => {
-  if (song.kind === 'clock') {
-    round = null;
-    return calibrate();
-  }
-  try {
-    await source.play();
-  } catch (error) {
-    return toast(error.message);
-  }
+function resume() {
   if (!round) return;
   round.paused = false;
+  sound?.resume();
   show('play');
   keepAwake();
-});
-$('restart').addEventListener('click', start);
-$('again').addEventListener('click', start);
-$('quit').addEventListener('click', () => {
-  stopRound();
-  show('ready');
-});
+}
+$('pause').addEventListener('click', pause);
+$('resume').addEventListener('click', resume);
 
 function finish(reason) {
-  const { game, comments, practice, start } = round;
-  ended = { at: performance.now() / 1000, reason, pose: game.soapPose(game.time), period: round.chart.period, closeness: game.closeness, combo: game.combo };
-  const track = song.track;
-  stopRound();
+  const { game, comments, practice, level } = round;
+  ended = { reason };
+  const { metres, score, counts, maxCombo, time } = game;
   $('over-title').textContent = TITLES[reason];
   const phrase = comments.final(reason);
   $('over-phrase').textContent = phrase.speaker ? `Cacho: «${phrase.text}»` : phrase.text;
-  $('grade').textContent = grade(game.accuracy);
-  $('final-score').textContent = `${game.score.toLocaleString('es-AR')} puntos`;
-  const seconds = Math.max(0, Math.round(game.time - start));
-  $('final-run').textContent = `${Math.floor(game.metres)} m en ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  const key = `best:${track.id}:${choice('difficulty')}`;
-  const best = Number(store.get(key) || 0);
-  const ranked = !practice && song.kind !== 'clock';
-  $('best').textContent = practice ? 'Práctica: no cuenta para el récord' : !ranked ? '' : game.score > best ? '¡Récord nuevo!' : `Tu récord: ${best.toLocaleString('es-AR')}`;
-  if (ranked && game.score > best) store.set(key, game.score);
-  const stats = {
-    Precisión: `${Math.round(game.accuracy * 100)}%`,
-    'Combo máx.': game.maxCombo,
-    Resbalones: game.counts.slips,
-    'A la rejilla': game.counts.drained,
-  };
+  $('grade').textContent = grade(game);
+  $('final-score').textContent = `${number(score)} puntos`;
+  const seconds = Math.round(time);
+  $('final-run').textContent = `${Math.floor(metres)} m en ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const best = Number(store.get(`best:${level}`) || 0);
+  $('best').textContent = practice ? 'Práctica: no cuenta para el récord' : score > best ? '¡Récord nuevo!' : `Tu récord: ${number(best)}`;
+  if (!practice && score > best) store.set(`best:${level}`, score);
+  const stats = { Atajadas: counts.catches, Seguidas: maxCombo, Caídas: counts.slips, 'A la rejilla': counts.drained };
   $('stats').replaceChildren(
     ...Object.entries(stats).map(([k, v]) => {
-      const box = element('div');
-      box.append(element('dt', k), element('dd', v));
+      const box = document.createElement('div');
+      const dt = document.createElement('dt');
+      const dd = document.createElement('dd');
+      dt.textContent = k;
+      dd.textContent = v;
+      box.append(dt, dd);
       return box;
     }),
   );
-  $('share').onclick = async () => {
-    const text = `Hice ${game.score.toLocaleString('es-AR')} puntos y ${Math.floor(game.metres)} metros con "${track.title}" en No tires el jabón. A ver si me ganás.`;
-    const url = new URL('.', location.href).href;
-    try {
-      if (navigator.share) await navigator.share({ title: 'No tires el jabón', text, url });
-      else {
-        await navigator.clipboard.writeText(`${text} ${url}`);
-        toast('Copiado. Pegalo donde quieras.');
-      }
-    } catch (error) {
-      if (error.name !== 'AbortError') toast('No se pudo compartir.');
-    }
-  };
+  $('share').onclick = () => share(`Hice ${number(score)} puntos y ${Math.floor(metres)} metros en No tires el jabón. A ver si me ganás.`);
+  stopRound();
   show('over');
+  if (phrase.speaker) speech.say(phrase.text);
+}
+
+async function share(text) {
+  const url = new URL('.', location.href).href;
+  try {
+    if (navigator.share) return await navigator.share({ title: 'No tires el jabón', text, url });
+    await navigator.clipboard.writeText(`${text} ${url}`);
+    toast('Copiado. Pegalo donde quieras.');
+  } catch (error) {
+    if (error.name !== 'AbortError') toast('No se pudo compartir.');
+  }
 }
 
 // ---------- Bucle ----------
-function worldState(now) {
-  const seconds = now / 1000;
-  if (round && (screen === 'play' || screen === 'paused')) {
-    const { game, chart, paused } = round;
-    const time = source.time();
-    const beats = (time - (game.notes[0]?.time ?? 0) - game.shift) / chart.period;
-    const next = game.nextNote;
-    return {
-      view: 'play',
-      reason: null,
-      now: seconds,
-      beat: ((beats % 1) + 1) % 1,
-      period: chart.period,
-      pose: game.soapPose(time),
-      next: next ? { side: next.side, until: next.time - time } : null,
-      closeness: game.closeness,
-      speed: paused ? 0 : game.speed,
-      combo: game.combo,
-      paused,
-    };
-  }
-  const over = screen === 'over' ? ended : null;
-  const period = over?.period ?? HOME_PERIOD;
-  return {
-    view: over ? 'over' : 'home',
-    reason: over?.reason ?? null,
-    now: seconds,
-    beat: (seconds / period) % 1,
-    period,
-    // Si se fue por la rejilla, el jabón termina de irse aunque la partida haya acabado.
-    pose: over?.pose?.mode === 'drain' ? { mode: 'drain', t: Math.min(1, (seconds - over.at) / DRAIN_TIME) } : (over?.pose ?? null),
-    next: null,
-    closeness: over?.closeness ?? 0.25,
-    speed: 0,
-    combo: over?.combo ?? 0,
-    paused: false,
-  };
-}
-
+// El tiempo del juego sale de los cuadros, nunca del reloj del audio.
 let frameId = 0;
+let last = 0;
+let failures = 0;
 function frame(now) {
   frameId = requestAnimationFrame(frame);
-  if (round && !round.paused && screen === 'play') {
-    const time = source.time();
-    round.game.update(time); // puede terminar la partida
-    if (round) hud.update(time);
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+  last = now;
+  try {
+    if (round && !round.paused && screen === 'play') {
+      const { game } = round;
+      for (const code of held) game.move(game.target + KEYS[code] * 2.8 * dt);
+      round.time += dt;
+      game.update(dt); // puede terminar la partida
+      if (round) heckle();
+      if (round) hud.update();
+    }
+    ambience(dt);
+    const playing = round && (screen === 'play' || screen === 'paused');
+    world.frame({
+      view: playing ? 'play' : screen === 'over' && ended ? 'over' : 'home',
+      reason: ended?.reason ?? null,
+      now: now / 1000,
+      game: round?.game,
+      act: round?.act,
+      paused: Boolean(round?.paused),
+    });
+    failures = 0;
+  } catch (error) {
+    console.error(error);
+    if (++failures > 20) trouble('El juego se trabó. Podés reintentar o entrar con gráficos livianos.');
   }
-  world.frame(worldState(now));
 }
 
 document.addEventListener('visibilitychange', () => {
   if (!world) return;
   cancelAnimationFrame(frameId);
-  if (document.hidden) pause();
-  else frameId = requestAnimationFrame(frame);
+  if (document.hidden) {
+    pause();
+    sound?.pause();
+  } else {
+    if (screen !== 'paused') sound?.resume();
+    last = performance.now();
+    frameId = requestAnimationFrame(frame);
+  }
 });
 
 // ---------- Arranque ----------
-$('boot-retry').addEventListener('click', () => location.reload());
+const flags = {
+  get: (key) => safe(() => sessionStorage.getItem(`ntj:${key}`)),
+  set: (key, value) => safe(() => (value ? sessionStorage.setItem(`ntj:${key}`, value) : sessionStorage.removeItem(`ntj:${key}`))),
+};
+const HELP_AFTER = 14000;
+const LITE_AFTER = 25000;
+let bootTimers = [];
+
+/** Frena todo y deja elegir cómo volver a entrar. */
+function trouble(message) {
+  cancelAnimationFrame(frameId);
+  bootTimers.forEach(clearTimeout);
+  stopRound();
+  sound?.pause();
+  show('boot');
+  $('boot-bar').hidden = true;
+  $('boot-text').textContent = message;
+  $('boot-help').hidden = false;
+}
+$('boot-retry').addEventListener('click', () => {
+  flags.set('lite', '');
+  location.reload();
+});
+$('boot-lite').addEventListener('click', () => {
+  flags.set('lite', '1');
+  location.reload();
+});
 
 async function boot() {
+  const lite = flags.get('lite') === '1';
+  bootTimers = [
+    setTimeout(() => {
+      $('boot-help').hidden = false;
+      $('boot-lite').hidden = lite;
+      $('boot-text').textContent = 'Está tardando más de lo normal. Podés esperar, reintentar o entrar con gráficos livianos.';
+    }, HELP_AFTER),
+    setTimeout(() => {
+      if (lite || document.hidden) return;
+      flags.set('lite', '1'); // una sola vez: la próxima ya entra liviano
+      location.reload();
+    }, LITE_AFTER),
+  ];
   let module;
   try {
     module = await import('./world.js');
-    world = await module.World.create($('stage'), {
-      quality: choice('quality'),
-      camera: choice('camera'),
+    const created = await module.World.create($('stage'), {
+      lite,
+      quality: lite ? 'low' : choice('quality'),
       skin: Number(choice('skin')),
       onProgress: (p) => ($('boot-bar').value = p),
       onQuality: (level) => {
         autoLevel = level;
         showQuality();
       },
+      onLost: () => trouble('El celular cortó los gráficos para ahorrar memoria. Volvé a entrar.'),
     });
+    world = created;
   } catch (error) {
     console.error(error);
-    $('boot-bar').hidden = true;
-    $('boot-retry').hidden = false;
-    $('boot-text').textContent = module
-      ? 'No pude dibujar el juego en 3D: este navegador no tiene WebGL2. Actualizalo o probá en otro.'
-      : 'No pude cargar el juego. Revisá la conexión y probá de nuevo.';
-    return;
+    const webgl = document.createElement('canvas').getContext('webgl2');
+    return trouble(webgl ? 'No pude cargar el juego. Revisá la conexión y probá de nuevo.' : 'Este navegador no puede dibujar el juego en 3D. Actualizalo o probá en otro.');
   }
+  bootTimers.forEach(clearTimeout);
+  if (lite) radio('quality', 'low').checked = radio('quality-pause', 'low').checked = true;
   show('home');
+  preloadSounds();
+  last = performance.now();
   if (!document.hidden) frameId = requestAnimationFrame(frame);
 }
 boot();

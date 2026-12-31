@@ -1,255 +1,274 @@
-// Reglas del juego: atajadas, resbalones, el jabón en el piso y la persecución.
-// No dibuja ni suena. Los lados son -1 (izquierda) y 1 (derecha).
-export const PERFECT = 0.065;
-export const GOOD = 0.14;
-
+// Reglas del juego, sin dibujo ni sonido. El jabón resbala sobre las manos y hay que
+// mover las manos para que no se caiga. Posiciones laterales entre -1 y 1.
+export const EDGE = 0.75; // medio ancho de las dos palmas juntas
 export const LIVES = 3;
-export const KICK = 0.6; // segundos que pierde el jabón al patearlo
-export const DRAIN_TIME = 0.9;
-export const TUNING = {
-  start: 0.25,
-  slip: 0.16,
-  floorPerSecond: 0.06,
-  pressurePerSecond: 0.001,
-  perfect: -0.05,
-  good: -0.03,
-  near: 0.7,
-  far: 0.55,
+export const START_GAP = 10;
+const MAX_GAP = 12;
+const STEP = 1 / 120;
+const TIMES = { count: 2.4, fall: 0.5, look: 2.3, lift: 0.5, drain: 1.1, hug: 4.6 };
+
+export const LEVELS = {
+  //        metros  empujón por paso  inestabilidad  segundos entre saltos   se acerca  corre cuando se cae  tiempo para juntarlo
+  facil: { goal: 120, shove: 0.3, slope: 1.7, bumps: [6, 8.5], creep: 0.03, rush: 0.62, pick: 4.5 },
+  normal: { goal: 170, shove: 0.38, slope: 2.2, bumps: [4.4, 6.8], creep: 0.05, rush: 0.8, pick: 3.6 },
+  dificil: { goal: 230, shove: 0.48, slope: 2.8, bumps: [3.2, 5.2], creep: 0.08, rush: 0.95, pick: 3 },
 };
-const WALK = 3; // metros por segundo
-const CRAWL = 0.8;
-const MAX_FLIGHT = 0.9;
 
-export const floorTime = (period) => Math.max(2.2, period * 4);
-export const recoverTime = (period) => Math.max(0.7, period * 1.2);
-
-function seeded(seed) {
-  let s = seed >>> 0 || 1;
+export function seeded(seed) {
+  let a = seed >>> 0;
   return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
 export class Engine {
-  constructor(chart, { practice = false, adaptive = false, onEvent = () => {} } = {}) {
-    this.notes = chart.notes.map((n) => ({ time: n.time, side: n.side, state: 'pending' }));
-    this.end = chart.end;
-    this.period = chart.period || 0.5;
+  constructor(level = 'normal', { practice = false, seed = Date.now(), onEvent = () => {} } = {}) {
+    this.rules = LEVELS[level];
     this.practice = practice;
-    this.adaptive = adaptive;
+    this.random = seeded(seed);
     this.onEvent = onEvent;
-    this.random = seeded(chart.seed ?? this.notes.length * 31 + 7);
-    this.shift = 0; // corrección fina aprendida de los toques (música de otra app)
-    this.time = null;
-    this.score = 0;
-    this.combo = 0;
-    this.maxCombo = 0;
-    this.counts = { perfect: 0, good: 0, slips: 0, grabs: 0, drained: 0 };
-    this.lives = LIVES;
-    this.closeness = TUNING.start;
-    this.near = false;
+    this.mode = 'count';
+    this.since = 0; // segundos en el modo actual
+    this.time = 0;
+    this.rest = 0;
+    this.hand = 0;
+    this.target = 0;
+    this.soap = 0;
+    this.velocity = 0;
     this.metres = 0;
+    this.gap = START_GAP;
+    this.near = false;
+    this.lives = LIVES;
+    this.score = 0;
+    this.streak = 0; // segundos sin que se caiga
+    this.combo = 0; // atajadas seguidas
+    this.maxCombo = 0;
+    this.counts = { catches: 0, perfect: 0, slips: 0, grabs: 0, drained: 0 };
+    this.stride = 0;
+    this.foot = 1;
     this.over = null;
-    this.phase = 'play'; // play | floor | drain
-    this.hand = this.notes.length ? -this.notes[0].side : -1;
-    this.heldSince = -Infinity;
-    this.resumeAt = -Infinity;
-    this.floor = null; // { side, deadline, duration }
-    this.drainedAt = 0;
-    this.cursor = 0;
+    this.#plan();
   }
 
   get multiplier() {
-    return Math.min(4, 1 + Math.floor(this.combo / 10));
+    return Math.min(4, 1 + Math.floor(this.combo / 3));
   }
 
-  get accuracy() {
-    const { perfect, good, slips } = this.counts;
-    const total = perfect + good + slips;
-    return total ? (perfect + good * 0.6) / total : 0;
-  }
-
+  /** Metros por segundo. Solo se avanza con el jabón en la mano o en el aire. */
   get speed() {
-    if (this.over) return 0;
-    return this.phase === 'play' ? WALK + Math.min(this.combo, 50) * 0.02 : CRAWL;
+    if (this.mode === 'carry' || this.mode === 'air') return 2.5 + Math.min(0.7, this.time * 0.01);
+    return this.mode === 'fall' ? 1.2 * (1 - this.since / TIMES.fall) : 0;
   }
 
-  noteTime(note) {
-    return note.time + this.shift;
+  /** 0 = lejos, 1 = te alcanzó. */
+  get closeness() {
+    return clamp(1 - this.gap / START_GAP, 0, 1);
   }
 
-  /** La próxima nota que se puede atajar, o null si el jabón no está en juego. */
-  get nextNote() {
-    if (this.over || this.phase !== 'play') return null;
-    for (let i = this.cursor; i < this.notes.length; i++) {
-      const n = this.notes[i];
-      if (n.state === 'pending' && this.noteTime(n) >= this.resumeAt) return { side: n.side, time: this.noteTime(n) };
+  /** Avance del modo actual, de 0 a 1. */
+  get progress() {
+    const length = this.mode === 'pick' ? this.rules.pick : this.mode === 'air' ? this.flight : TIMES[this.mode];
+    return length ? clamp(this.since / length, 0, 1) : 0;
+  }
+
+  /** Mueve las manos a un punto entre -1 y 1. */
+  move(x) {
+    this.target = clamp(x, -1, 1);
+  }
+
+  /** El jugador tocó el piso: acierta si tocó sobre el jabón. */
+  reach(hit) {
+    if (this.mode !== 'pick') return;
+    if (!hit) {
+      this.since += 0.35;
+      return this.onEvent({ type: 'kick' });
     }
-    return null;
+    this.counts.grabs++;
+    this.#enter('lift');
+    this.onEvent({ type: 'grab' });
   }
 
-  get untilNext() {
-    const next = this.nextNote;
-    return next ? next.time - (this.time ?? 0) : null;
+  update(dt) {
+    this.rest = Math.min(0.25, this.rest + dt);
+    while (this.rest >= STEP && !this.over) {
+      this.rest -= STEP;
+      this.#tick(STEP);
+    }
   }
 
-  press(side, time) {
-    this.update(time);
+  #enter(mode) {
+    this.mode = mode;
+    this.since = 0;
+  }
+
+  // El próximo salto: espuma en el piso o alguien que te lleva puesto. Se ve venir.
+  #plan() {
+    const [a, b] = this.rules.bumps;
+    const hurry = 1 - Math.min(0.3, this.metres / this.rules.goal / 3);
+    this.bump = { in: (a + (b - a) * this.random()) * hurry, kind: this.random() < 0.5 ? 'foam' : 'man', side: this.random() < 0.5 ? -1 : 1 };
+  }
+
+  #settle() {
+    this.#enter('carry');
+    this.soap = this.hand;
+    this.velocity = 0;
+    if (this.bump.in < 1.6) this.#plan();
+  }
+
+  #tick(dt) {
+    this.time += dt;
+    this.since += dt;
+    const running = this.mode === 'carry' || this.mode === 'air';
+    const before = this.hand;
+    this.hand += clamp((this.target - this.hand) * 18 * dt, -7 * dt, 7 * dt);
+    const handSpeed = (this.hand - before) / dt;
+    if (running) {
+      this.metres += this.speed * dt;
+      this.streak += dt;
+      this.score += this.speed * dt * 10 * this.multiplier;
+      this.stride += this.speed * dt;
+      this.bump.in -= dt;
+    }
+    this[`_${this.mode}`]?.(dt, handSpeed);
     if (this.over) return;
-    if (this.phase === 'floor') return this.#reach(side, time);
-    if (this.phase !== 'play') return;
-    let best = null;
-    let wrong = null;
-    for (let i = this.cursor; i < this.notes.length; i++) {
-      const n = this.notes[i];
-      const d = this.noteTime(n) - time;
-      if (d > GOOD) break;
-      if (n.state !== 'pending' || d < -GOOD || this.noteTime(n) < this.resumeAt) continue;
-      if (n.side !== side) wrong ??= n;
-      else if (!best || Math.abs(d) < Math.abs(this.noteTime(best) - time)) best = n;
-    }
-    if (best) return this.#catch(best, time);
-    if (wrong) {
-      wrong.state = 'missed';
-      this.#slip(time);
-    }
+    this.#chase(dt, running);
+    if (running && this.metres >= this.rules.goal) this.#finish('win');
   }
 
-  #catch(note, time) {
-    const error = time - this.noteTime(note);
-    const kind = Math.abs(error) <= PERFECT ? 'perfect' : 'good';
-    if (this.adaptive) this.shift = clamp(this.shift + error * 0.12, -0.35, 0.35);
-    note.state = 'hit';
-    this.hand = note.side;
-    this.heldSince = time;
-    this.counts[kind]++;
+  _count() {
+    if (this.since >= TIMES.count) this.#enter('carry');
+  }
+
+  _carry(dt, handSpeed) {
+    // Cada paso da un empujón: el ritmo lo marca la corrida.
+    if (this.stride > 1.15) {
+      this.stride = 0;
+      this.foot = -this.foot;
+      const lean = this.random() < 0.72 ? this.foot : -this.foot;
+      this.velocity += lean * this.rules.shove * (0.45 + this.random() * 0.75);
+      this.onEvent({ type: 'step', foot: this.foot });
+    }
+    const r = this.soap - this.hand;
+    // La palma ahueca apenas en el centro; cerca del borde el jabón se va solo.
+    const pull = this.rules.slope * r * (0.35 + Math.min(1.4, Math.abs(r) * 1.9));
+    this.velocity += (pull - 1.5 * (this.velocity - handSpeed * 0.3)) * dt;
+    this.soap += this.velocity * dt;
+    if (this.bump.in <= 0) return this.#pop();
+    if (Math.abs(this.soap - this.hand) > EDGE) this.#slip(Math.sign(this.soap - this.hand));
+  }
+
+  #pop() {
+    const { kind, side } = this.bump;
+    this.from = this.soap;
+    const reach = 0.45 + this.random() * 0.55;
+    let to = this.hand + side * reach;
+    if (Math.abs(to) > 1) to = this.hand - side * reach;
+    this.land = clamp(to, -1, 1);
+    this.flight = 0.95 + this.random() * 0.25;
+    this.#enter('air');
+    this.onEvent({ type: 'pop', kind, side });
+    this.#plan();
+  }
+
+  _air() {
+    const t = Math.min(1, this.since / this.flight);
+    this.soap = this.from + (this.land - this.from) * t;
+    if (this.stride > 1.15) {
+      this.stride = 0;
+      this.foot = -this.foot;
+      this.onEvent({ type: 'step', foot: this.foot });
+    }
+    if (t < 1) return;
+    const miss = this.land - this.hand;
+    if (Math.abs(miss) > EDGE * 0.92) return this.#slip(Math.sign(miss));
+    const perfect = Math.abs(miss) < 0.24;
+    this.velocity = clamp(miss * 0.7, -0.4, 0.4);
+    this.counts.catches++;
+    if (perfect) this.counts.perfect++;
     this.combo++;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
-    this.score += (kind === 'perfect' ? 100 : 60) * this.multiplier;
-    this.onEvent({ type: 'judge', kind, side: note.side });
-    if (this.combo % 10 === 0) this.onEvent({ type: 'combo', n: this.combo });
-    this.#chase(TUNING[kind]);
+    this.score += (perfect ? 150 : 100) * this.multiplier;
+    this.#enter('carry');
+    this.onEvent({ type: 'catch', perfect });
+    if (this.combo % 5 === 0) this.onEvent({ type: 'combo', n: this.combo });
   }
 
-  #slip(time) {
-    const side = this.random() < 0.5 ? -1 : 1;
-    const duration = floorTime(this.period);
-    this.phase = 'floor';
-    this.floor = { side, duration, deadline: time + duration };
-    this.combo = 0;
+  #slip(side) {
+    this.side = side;
+    this.dropAt = this.soap;
     this.counts.slips++;
+    this.combo = 0;
+    this.streak = 0;
+    this.#enter('fall');
     this.onEvent({ type: 'slip', side });
-    this.#chase(TUNING.slip);
   }
 
-  #reach(side, time) {
-    const { floor } = this;
-    if (side === floor.side) {
-      this.phase = 'play';
-      this.hand = side;
-      this.heldSince = time;
-      this.resumeAt = time + recoverTime(this.period);
-      this.floor = null;
-      this.counts.grabs++;
-      this.onEvent({ type: 'grab', side });
-      return;
-    }
-    floor.deadline -= KICK;
-    floor.side = -floor.side;
-    this.onEvent({ type: 'kick', side: floor.side });
-    if (time >= floor.deadline) this.#drain(time);
+  _fall() {
+    if (this.since < TIMES.fall) return;
+    this.#enter('look');
+    this.onEvent({ type: 'look' });
   }
 
-  #drain(time) {
-    this.phase = 'drain';
-    this.floor = null;
-    this.drainedAt = time;
-    this.resumeAt = time + DRAIN_TIME + recoverTime(this.period);
-    this.counts.drained++;
+  _look() {
+    if (this.since < TIMES.look) return;
+    if (this.gap <= 0 && !this.practice) return this.#hug();
+    this.#enter('pick');
+    this.onEvent({ type: 'pick' });
+  }
+
+  _pick() {
+    if (this.since < this.rules.pick) return;
     if (!this.practice) this.lives--;
+    this.counts.drained++;
+    this.#enter('drain');
     this.onEvent({ type: 'drain', left: this.lives });
-    if (this.lives <= 0) this.#finish('drain');
   }
 
-  #chase(delta) {
-    if (this.over) return;
-    // Entrenando, Cacho se acerca pero nunca llega.
-    this.closeness = clamp(this.closeness + delta, 0, this.practice ? 0.95 : 1);
-    if (!this.near && this.closeness > TUNING.near) {
-      this.near = true;
-      this.onEvent({ type: 'near' });
-    } else if (this.near && this.closeness < TUNING.far) {
-      this.near = false;
-      this.onEvent({ type: 'far' });
+  _lift() {
+    if (this.since >= TIMES.lift) this.#settle();
+  }
+
+  _drain() {
+    if (this.since < TIMES.drain) return;
+    if (this.lives <= 0) return this.#finish('drain');
+    this.#settle(); // sale otro jabón del bolso
+  }
+
+  #hug() {
+    this.#enter('hug');
+    this.onEvent({ type: 'hug' });
+  }
+
+  _hug() {
+    if (this.since >= TIMES.hug) this.#finish('caught');
+  }
+
+  #chase(dt, running) {
+    if (this.mode === 'count' || this.mode === 'hug') return;
+    const recover = Math.min(0.32, this.streak * 0.03);
+    this.gap -= (running ? this.rules.creep - recover : this.rules.rush) * dt;
+    this.gap = clamp(this.gap, this.practice ? 1.5 : 0, MAX_GAP);
+    if (this.gap <= 0 && !['look', 'fall'].includes(this.mode)) return this.#hug();
+    const near = this.near ? this.gap < 5.5 : this.gap < 4;
+    if (near !== this.near) {
+      this.near = near;
+      this.onEvent({ type: near ? 'near' : 'far' });
     }
-    if (this.closeness >= 1 - 1e-9) this.#finish('caught');
   }
 
   #finish(reason) {
-    if (this.over) return;
     this.over = reason;
+    this.score = Math.round(this.score + (reason === 'win' ? 1000 * this.lives : 0));
     this.onEvent({ type: 'over', reason });
-  }
-
-  update(time) {
-    if (this.over) return;
-    const dt = this.time === null ? 0 : Math.max(0, time - this.time);
-    this.time = this.time === null ? time : Math.max(this.time, time);
-    this.metres += this.speed * dt;
-    const onFloor = this.phase === 'floor' ? TUNING.floorPerSecond : 0;
-    this.#chase((TUNING.pressurePerSecond + onFloor) * dt);
-    if (this.over) return;
-    if (this.phase === 'floor' && time >= this.floor.deadline) this.#drain(time);
-    if (this.over) return;
-    if (this.phase === 'drain' && time >= this.drainedAt + DRAIN_TIME) {
-      this.phase = 'play';
-      this.heldSince = time;
-      const next = this.nextNote;
-      if (next) this.hand = -next.side;
-    }
-    while (this.cursor < this.notes.length && !this.over) {
-      const n = this.notes[this.cursor];
-      if (n.state === 'pending') {
-        const t = this.noteTime(n);
-        const playing = this.phase === 'play';
-        if (t < this.resumeAt || (!playing && t <= time)) n.state = 'skipped';
-        else if (playing && time - t > GOOD) {
-          n.state = 'missed';
-          this.#slip(time);
-        } else break;
-      }
-      this.cursor++;
-    }
-    if (time > this.end + this.shift + 1.2) this.#finish('win');
-  }
-
-  /** Dónde está el jabón, para dibujarlo. */
-  soapPose(time) {
-    if (this.phase === 'floor') {
-      const { side, deadline, duration } = this.floor;
-      return { mode: 'floor', side, t: clamp(1 - (deadline - time) / duration, 0, 1) };
-    }
-    if (this.phase === 'drain') return { mode: 'drain', t: clamp((time - this.drainedAt) / DRAIN_TIME, 0, 1) };
-    const next = this.nextNote;
-    if (!next) return { mode: 'held', side: this.hand };
-    // El jabón descansa en la mano y sale recién al final del hueco entre notas.
-    const gap = Math.max(0, next.time - this.heldSince);
-    const flight = Math.max(0.05, Math.min(MAX_FLIGHT, gap * 0.75));
-    const start = next.time - flight;
-    if (time < start) return { mode: 'held', side: this.hand };
-    return { mode: 'air', from: this.hand, to: next.side, t: clamp((time - start) / flight, 0, 1) };
   }
 }
 
-export function grade(accuracy) {
-  if (accuracy >= 0.95) return 'S';
-  if (accuracy >= 0.85) return 'A';
-  if (accuracy >= 0.7) return 'B';
-  if (accuracy >= 0.5) return 'C';
-  return 'D';
+export function grade({ over, counts }) {
+  if (over !== 'win') return counts.slips > 3 ? 'D' : 'C';
+  return ['S', 'A', 'B'][Math.min(2, Math.ceil(counts.slips / 2))];
 }

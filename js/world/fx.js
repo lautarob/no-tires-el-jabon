@@ -125,6 +125,11 @@ export class Effects {
     this.foam.receiveShadow = true;
     this.heaps = Array.from({ length: 34 }, (_, i) => ({ x: (i % 2 ? 1 : -1) * rand(1.45, 2.05), z: (i / 34) * 54, s: rand(0.55, 1.5), r: rand(0, 6) }));
     scene.add(this.foam);
+    // El montón que se pisa y hace saltar el jabón
+    this.trap = new THREE.Mesh(heap, this.foam.material);
+    this.trap.visible = false;
+    this.trap.receiveShadow = true;
+    scene.add(this.trap);
     // Espuma sobre el cuerpo del jugador en la ducha
     this.lather = [[0, 0, 0.42], [-1, 0, 0.36], [1, 0, 0.36], [0, 1, 0.4]].map(([x, chest, k]) => {
       const m = new THREE.Mesh(heap, this.foam.material);
@@ -151,8 +156,51 @@ export class Effects {
     this.goal.material = this.ring.material.clone();
     this.goal.material.opacity = 0.45;
     scene.add(this.ring, this.goal);
+    // Bola de espejos de la portada y sus reflejos en las paredes
+    const mirrors = new THREE.SphereGeometry(0.27, 26, 16).toNonIndexed();
+    mirrors.computeVertexNormals();
+    this.ball = new THREE.Group();
+    this.ball.add(
+      new THREE.Mesh(mirrors, new THREE.MeshStandardMaterial({ color: '#ffffff', metalness: 1, roughness: 0.06, envMapIntensity: 2.6, flatShading: true })),
+      new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 1.2, 6).translate(0, 0.85, 0), chrome),
+    );
+    this.ball.visible = false;
+    this.dots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.075, 14), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }), 120);
+    this.dots.frustumCulled = false;
+    this.dots.visible = false;
+    const tints = ['#ff5ab4', '#ffd23f', '#5ae0ff', '#b98cff', '#ffffff', '#7dffb0'];
+    this.rays = Array.from({ length: 120 }, (_, i) => {
+      this.dots.setColorAt(i, new THREE.Color(tints[i % tints.length]));
+      const y = 1 - ((i + 0.5) / 120) * 2;
+      const a = i * 2.39996;
+      const r = Math.sqrt(1 - y * y);
+      return new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
+    });
+    scene.add(this.ball, this.dots);
     this.density = 1;
     for (const o of [...this.steam, ...this.pool, this.foam]) o.layers.set(1);
+  }
+
+  /** Gira la bola y proyecta cada rayo sobre piso, techo y paredes. */
+  party(at, now, step) {
+    this.ball.visible = this.dots.visible = true;
+    this.ball.position.copy(at);
+    this.ball.rotation.y = now * 0.5;
+    const { dummy } = this;
+    const UP = new THREE.Vector3(0, 1, 0);
+    this.rays.forEach((ray, i) => {
+      const d = ray.clone().applyAxisAngle(UP, now * 0.22);
+      const tx = (d.x > 0 ? 1.93 - at.x : -1.93 - at.x) / d.x;
+      const ty = (d.y > 0 ? 2.86 - at.y : 0.03 - at.y) / d.y;
+      const t = Math.min(tx, ty);
+      dummy.position.copy(at).addScaledVector(d, t);
+      dummy.rotation.set(ty < tx ? (d.y > 0 ? Math.PI / 2 : -Math.PI / 2) : 0, ty < tx ? 0 : d.x > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+      dummy.scale.setScalar(t > 7 ? 0.0001 : (0.7 + (i % 5) * 0.16) * (0.8 + 0.3 * Math.sin(now * 5 + i)));
+      dummy.updateMatrix();
+      this.dots.setMatrixAt(i, dummy.matrix);
+    });
+    this.dots.instanceMatrix.needsUpdate = true;
+    if (step && Math.random() < 0.12) this.burst(new THREE.Vector3(rand(-1.2, 1.2), rand(1.2, 2.3), rand(-0.9, 0.4)), 1, { speed: 0.15, size: 0.09, color: ['#ffd23f', '#ff9bd2', '#a9f3ff'][Math.floor(Math.random() * 3)] });
   }
 
   setDensity(d) {
@@ -214,7 +262,7 @@ export class Effects {
       this.float = 0.35 / this.density;
       const s = this.pool.find((p) => p.userData.life <= 0);
       if (s) {
-        s.position.set(rand(-1.8, 1.8), rand(0.1, 1.2), rand(-9, -1));
+        s.position.set(rand(-1.8, 1.8), rand(0.1, 1.2), rand(-9, -1.4));
         s.userData = { life: rand(3, 6), v: new THREE.Vector3(rand(-0.1, 0.1), rand(0.12, 0.35), 0), g: 0, size: rand(0.03, 0.1) };
         s.material.color.set('#ffffff');
         s.visible = true;

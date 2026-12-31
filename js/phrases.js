@@ -1,10 +1,12 @@
 // Lo que dicen Cacho Bíceps y el relator del vestuario. Humor de baño y gimnasio.
-export const CACHO = ['start', 'near', 'caught'];
+export const TAUNTS = ['far', 'mid', 'close', 'top'];
+export const CACHO = ['start', ...TAUNTS, 'hug', 'caught'];
+
+/** Qué tan cargoso está según los metros que le faltan para alcanzarte. */
+export const tierAt = (gap) => (gap > 7 ? 'far' : gap > 4.4 ? 'mid' : gap > 2 ? 'close' : 'top');
 
 export const PHRASES = {
   start: [
-    'Ese jabón es mío, flaco',
-    'Hoy no te salva ni el Rexona',
     'Buenas. Vengo por el jabón',
     'Tres días tirando con desodorante. Se terminó',
     '¿Ese es de glicerina? Me muero',
@@ -13,16 +15,61 @@ export const PHRASES = {
     'Me ducho seis veces por día. Me faltan dos',
     'Mi bigote pide espuma y pide YA',
   ],
-  near: [
-    'Dame el jabón que tengo el sobaco en estado de emergencia',
-    'Con ese olor espantás hasta a las cucarachas',
-    'Ya huelo la espumita, campeón',
-    'Estoy a dos ojotas de distancia',
-    'Un cachito de jabón, no seas rata',
+  // Cacho se pone más cargoso cuanto más cerca está.
+  far: [
+    'Acá vengo, papá, soltá ese Rexona',
+    'Te huelo desde el vestuario de al lado',
+    'Ese jabón me llama por mi nombre',
+    'Se te cayó. Lo olí desde acá',
     'Mirá cómo troto, y eso que hice piernas',
+    'Andá tranquilo, que yo caliento bíceps',
+    'Con ese olor espantás hasta a las cucarachas',
+    'Tu chivo tiene eco, ¿sabías?',
+    'Guardame un poquito de espuma, che',
+  ],
+  mid: [
+    'Ese jabón es mío, flaco',
+    'Un cachito de jabón, no seas rata',
     'Te cambio el jabón por medio alfajor',
-    '¿Sentís ese bigote? Soy yo',
     'Mi axila izquierda ya presentó una queja',
+    'Hoy no te salva ni el Rexona',
+    'Ya siento la glicerina en el bigote',
+    '¿Lo soltás solo o te hago una planilla?',
+    'Mirá este bíceps: pide jabón a gritos',
+    'Aflojá el paso, que se me vence el talco',
+    'Che, ¿ese olor sos vos o el sifón?',
+  ],
+  close: [
+    'Tres pasos más y te presto mi sobaco',
+    'Dame el jabón que tengo el sobaco en estado de emergencia',
+    'Estoy a dos ojotas de distancia',
+    'Tranqui, hoy traje esponja nueva',
+    'No lo pises, que lo gasto yo',
+    'Dale, soltalo, que se me enfría la ducha',
+    'Ya te leo la etiqueta del champú',
+    'Transpiro de la emoción. Y de tres días',
+    'Vos poné el jabón, yo pongo el olor',
+    'Te sigo por el olor, ni miro el camino',
+  ],
+  top: [
+    '¿Sentís ese bigote? Soy yo',
+    'Gracias por esperarme, campeón',
+    '¡Eso! Dejalo en el piso, que ya llego',
+    '¡Ya está, papá! ¡Largá el jabón!',
+    'Respirá hondo: ese soy yo sin desodorante',
+    'Tengo el sobaco abierto y no es un bar',
+    'Un pasito más y te bautizo con chivo',
+    'Aflojá, que ya te estoy goteando encima',
+    'Hola, vecino. ¿Me alcanzás el jabón?',
+  ],
+  hug: [
+    'Vení, abrazo de campeón. Tres días sin ducha',
+    'Quedate quieto que te paso la esponja',
+    '¿Sentís? Es natural, sin conservantes',
+    'Abrazo transpirado, cortesía de la casa',
+    'Respirá hondo, que es aroma a esfuerzo',
+    'Ahora olemos los dos igual, hermano',
+    'Te falta fregado atrás de la oreja',
   ],
   caught: [
     '¡Mío! Voy a brillar como pava nueva',
@@ -40,7 +87,7 @@ export const PHRASES = {
     'Eso no lo enseña ningún profe',
     'Impecable, como baño de estreno',
     'El jabón pidió quedarse a vivir',
-    'Malabarista matriculado',
+    'Equilibrista matriculado',
     'Ni una burbuja fuera de lugar',
     '¿Eso son manos o dos jaboneras?',
   ],
@@ -50,7 +97,7 @@ export const PHRASES = {
     'Ya podés pedir laburo en un circo',
     'Tanta espuma no se veía desde el carnaval',
     'Cacho está anotando tu técnica',
-    'Sos el Messi de la jabonera',
+    'Sos el crack de la jabonera',
     'Que alguien avise al noticiero',
     'Esto ya es deporte olímpico',
   ],
@@ -128,11 +175,12 @@ export class PhraseBag {
 
 // [grupo, importancia] de cada evento del motor. Lo que no está, no se comenta.
 const REACTIONS = {
+  hug: ['hug', 3],
   drain: ['drain', 3],
-  near: ['near', 3],
-  combo: ['combo', 3],
-  slip: ['slip', 2],
+  slip: ['slip', 3],
+  combo: ['combo', 2],
   grab: ['grab', 2],
+  catch: ['perfect', 1],
 };
 
 /** Decide cuándo hablar: lo importante enseguida, lo demás cada tanto, para que se llegue a leer. */
@@ -140,7 +188,6 @@ export class Commentator {
   constructor(random = Math.random) {
     this.bag = new PhraseBag(PHRASES, random);
     this.spokeAt = -Infinity;
-    this.rank = 0;
   }
 
   /** Una frase de un grupo, sin esperar turno. */
@@ -148,14 +195,23 @@ export class Commentator {
     return { text: this.bag.next(kind), speaker: CACHO.includes(kind) ? 'cacho' : null };
   }
 
+  /** Lo que grita Cacho a esa distancia. */
+  taunt(gap, time) {
+    this.spokeAt = time;
+    return this.say(tierAt(gap));
+  }
+
+  /** ¿Pasó un rato sin que hable nadie? */
+  quietFor(time) {
+    return time - this.spokeAt;
+  }
+
   /** e: evento del motor; time: segundos. Devuelve { text, speaker } o null. */
   react(e, time) {
-    const [kind, rank] = e.type === 'judge' && e.kind === 'perfect' ? ['perfect', 1] : (REACTIONS[e.type] ?? []);
-    if (!kind) return null;
-    const wait = e.type === 'near' || e.type === 'drain' ? 0 : rank > this.rank ? 0.9 : [0, 5, 2.2, 1.6][rank];
-    if (time - this.spokeAt < wait) return null;
+    const [kind, rank] = REACTIONS[e.type] ?? [];
+    if (!kind || (e.type === 'catch' && !e.perfect)) return null;
+    if (time - this.spokeAt < [0, 5, 1.6, 0][rank]) return null;
     this.spokeAt = time;
-    this.rank = rank;
     return this.say(kind);
   }
 

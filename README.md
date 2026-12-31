@@ -1,38 +1,37 @@
 # No tires el jabón
 
-Juego de ritmo en 3D para el celular. Vas trotando por un vestuario lleno de espuma mientras el jabón te salta de una mano a la otra al compás de la música. Atrás viene Cacho Bíceps, un fisicoculturista en toalla y ojotas que quiere tu jabón.
+Juego 3D en primera persona para el celular. Vas trotando por un vestuario lleno de espuma con el jabón resbalando de una mano a la otra. Atrás viene Cacho Bíceps, un fisicoculturista en toalla y ojotas que quiere tu jabón.
 
 **Jugar: https://lautarob.github.io/no-tires-el-jabon/**
 
-<img src="docs/captura.png" width="260" alt="Una partida: el jugador en toalla corre por el vestuario con el jabón en el aire">
+<img src="docs/captura.png" width="520" alt="A la izquierda, dos manos llevan el jabón por el pasillo mojado del vestuario. A la derecha, Cacho posa mientras se acerca">
 
 ## Cómo se juega
 
-- Tocá la mitad izquierda o derecha de la pantalla cuando el jabón llega a esa mano. El anillo se cierra justo en ese momento. En la compu: `F` y `J`, o las flechas.
-- Si se te resbala, tocá el lado donde quedó antes de que se vaya por la rejilla. Tenés tres jabones.
-- Cada resbalón acerca a Cacho y cada acierto lo aleja. Si te alcanza, se queda con el jabón.
-- Si llegás al final de la canción, ducha feliz.
+- Deslizá el dedo para mover las manos y que el jabón no se vaya de costado. Cada paso lo empuja un poco. En la compu: el mouse o las flechas.
+- Al pisar espuma o chocar con alguien, el jabón salta: llevá las manos al círculo donde va a caer.
+- Si se te cae, mirás para atrás y ahí viene Cacho. Después volvés a mirar adelante: tocá el jabón (o la barra espaciadora) antes de que llegue a la rejilla. Tenés tres.
+- Parado, Cacho se acerca; corriendo sin caídas, se aleja. Cuanto más cerca está, más cargoso se pone. Si te alcanza, abrazo transpirado y esponja.
+- Si llegás a la meta, ducha feliz.
 
-Se elige dificultad, duración, tono de piel del jugador, cámara (desde atrás o de frente) y gráficos (Auto, Baja, Media, Ultra). Auto arranca en Media y ajusta según los cuadros por segundo. El modo Práctica no te elimina.
+En Opciones se elige dificultad (120, 170 o 230 metros), modo Práctica, música, voz de Cacho, tono de piel y gráficos (Auto, Baja, Media, Ultra). Auto ajusta según los cuadros por segundo; en celulares llega hasta Media.
 
-## Música
+## Música y sonido
 
-Buscador de [Audius](https://audius.co), un mp3 propio, el tema del juego o música de otra app marcando el pulso con toques. Ningún modo pide cuenta.
-
-- **Audius.** Sus [API Terms](https://audius.co/legal/api-terms) dan licencia para crear apps con su catálogo y no excluyen los juegos. La [Open Music License](http://audius.org/open-music-license.pdf) permite usar y transmitir las canciones sin regalías, y Audius [aclara](https://blog.audius.co/posts/audius-terms-of-service-update) que cubre juegos. El audio queda en memoria durante la sesión y nunca se guarda. No se muestran temas pagos, privados ni con acceso restringido.
-- **Spotify y Deezer no se usan**: sus términos prohíben usarlos en juegos.
-- **Temas incluidos**, de [ccMixter](https://ccmixter.org) con licencia [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), recodificados a 128 kbps: [Urbana-Metronica (wooh-yeah mix)](https://ccmixter.org/files/jlbrock44/33345) de spinningmerkaba, [Toronto Is My Beat](https://ccmixter.org/files/Whitewolf225/60181) de Whitewolf y [Admiral funk](https://ccmixter.org/files/sparky/64447) de sparky.
+- **Música original**, generada con Web Audio en `js/music.js`: un ostinato grave de dos notas que aprieta cuando Cacho se acerca y un himno de diva house con piano, cuerdas, palmas y voces sintetizadas. Suenan mezclados, o se elige uno solo.
+- **Efectos** de [Freesound](https://freesound.org), todos CC0. El detalle de cada archivo, con autor y enlace, está en [`assets/sfx/CREDITOS.md`](assets/sfx/CREDITOS.md). Autores: SpliceSound, CorneRoose, profquad, ken788, Mega-X-stream, AardsReal, mattfinarelli, jodybruchon, mrickey13, nebulasnails, DARTEKZ_GAMEZ, bodallasfan888, Mickael_Leroi, majorasflask, Nox_Sound, AVstudent, vestibule-door, erikwitha_k y Robo9418. El eco del vestuario y el latigazo de la toalla se sintetizan.
+- **Voz de Cacho**: la voz en español que tenga el dispositivo, más grave. Si no hay ninguna, queda la burbuja.
 
 ## Arte 3D
 
 | Qué | De dónde | Licencia |
 | --- | --- | --- |
-| Cuerpos, pieles, ojos, dientes, pelo y cejas | [MakeHuman](http://www.makehumancommunity.org/) / [MPFB](https://static.makehumancommunity.org/mpfb.html), con medidas propias | CC0 |
+| Cuerpos, manos, pieles, ojos, dientes, pelo y cejas | [MakeHuman](http://www.makehumancommunity.org/) / [MPFB](https://static.makehumancommunity.org/mpfb.html), con medidas propias | CC0 |
 | Carrera y caminata | [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/), tomas 07_01, 09_06 y 35_17, en la [versión BVH](https://github.com/una-dinosauria/cmu-mocap) | Uso libre |
 | Iluminación | [Newman Locker Room](https://polyhaven.com/a/newman_locker_room), de Poly Haven | CC0 |
 | Tela de toalla | [Terry Cloth](https://polyhaven.com/a/terry_cloth), de Poly Haven | CC0 |
 | Azulejos, piso y espuma | [Tiles132A](https://ambientcg.com/view?id=Tiles132A), [Tiles133A](https://ambientcg.com/view?id=Tiles133A), [Tiles142](https://ambientcg.com/view?id=Tiles142) y [Foam003](https://ambientcg.com/view?id=Foam003), de ambientCG | CC0 |
-| Toallas, ojotas, bigote, vincha, vestuario, jabón, vapor y agua | Hechos para el juego | Del proyecto |
+| Toallas, ojotas, bigote, vincha, esponja, vestuario, jabón, bola de espejos, vapor y agua | Hechos para el juego | Del proyecto |
 
 Los datos de movimiento se obtuvieron de mocap.cs.cmu.edu, base creada con fondos de la NSF EIA-0196217. Los personajes son inventados y no representan a nadie.
 
@@ -48,7 +47,7 @@ npm test
 npm run bump   # antes de publicar, si cambió el JS o el CSS
 ```
 
-- `js/engine.js` tiene las reglas, sin dibujo ni sonido. `js/world.js` y `js/world/` son el mundo 3D.
+- `js/engine.js` tiene las reglas, sin dibujo ni sonido. `js/world.js` y `js/world/` son el mundo 3D. `js/audio.js` maneja efectos, eco y voz.
 - `scripts/three-entry.js` lista lo que se usa de Three.js y el comando para regenerar `vendor/`.
 - `scripts/modelos/` son los scripts de Blender 5.3 con MPFB 2.0.18 que arman los personajes. Esperan los originales en `/tmp/jabon`.
 
@@ -58,6 +57,6 @@ Cada push a `main` se publica en GitHub Pages.
 
 - Los personajes se ven realistas para un navegador, pero no son fotorrealistas: la piel no simula la luz que la atraviesa, el pelo es una malla y la toalla sigue a las piernas sin física de tela.
 - Calidad Ultra pide un celular de gama alta.
+- La voz depende del dispositivo: puede sonar robótica o ser de mujer.
+- Si la carga tarda o el celular corta los gráficos, el juego ofrece reintentar o entrar con gráficos livianos.
 - Safari de iPhone no permite vibración desde la web.
-- Audius es un catálogo de artistas independientes. Una canción pesa cerca de 10 MB, así que conviene wifi.
-- Si la canción no tiene percusión clara o cambia de tempo, el pulso detectado puede salir corrido.
